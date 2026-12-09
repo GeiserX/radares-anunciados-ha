@@ -24,6 +24,19 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # CPython alphas, betas and release candidates (3.16.0a2 and so on).
+      # Dependabot's own prerelease filter turns off when Docker Hub's
+      # `latest` matches the two-part tag (`3.15`), so it proposed 3.16.0a2.
+      # Each range ends below the X.Y.0 release, so stable releases still
+      # come. Add the 3.22 range here when 3.21.0 ships.
+      - dependency-name: "python"
+        versions:
+          - ">= 3.16.0.a, < 3.16.0"
+          - ">= 3.17.0.a, < 3.17.0"
+          - ">= 3.18.0.a, < 3.18.0"
+          - ">= 3.19.0.a, < 3.19.0"
+          - ">= 3.20.0.a, < 3.20.0"
+          - ">= 3.21.0.a, < 3.21.0"
     cooldown:
       default-days: 3
     groups:
