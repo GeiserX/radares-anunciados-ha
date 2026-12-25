@@ -283,3 +283,21 @@ def test_leon_keeps_both_stretches_of_a_street_it_knows_is_one():
     assert len(connected(lines, leon.GAP_M)) > 1
     circles = street_map.centres(found, 200)
     assert all(near(circles, line[0][0], 200) for line in lines)
+
+
+def test_murcia_one_street_keeps_split_pieces_of_named_arterials():
+    # Senda de Granada is mapped in two pieces > CLUSTER_GAP_M apart near Churra;
+    # ONE_STREET keeps both pieces inside CLIP_M without merging Calle Mayor namesakes.
+    from datetime import date
+
+    from radares_anunciados.sources import murcia
+
+    churra = node("Churra", O, "suburb")
+    part_a = way(1, "Senda de Granada", at(0, 0), at(0, 300))
+    part_b = way(2, "Senda de Granada", at(0, 800), at(0, 1100))
+    payload = json.dumps({"elements": [churra, part_a, part_b]}).encode()
+    item = Announced("Senda de Granada", "Churra")
+    radars = murcia.to_radars([item], payload, date(2026, 12, 21), 150, None)
+    pts = [(r.lat, r.lon) for r in radars]
+    assert near(pts, at(0, 150), 200)
+    assert near(pts, at(0, 950), 200)

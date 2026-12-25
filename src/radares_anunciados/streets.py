@@ -18,7 +18,7 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, NamedTuple
@@ -433,6 +433,7 @@ def place(
     overpass_json: bytes,
     radius_m: float | Callable[[int | None], float],
     geocoder: Geocoder | None = None,
+    one_street: Collection[str] = (),
 ) -> dict[Announced, Placed]:
     """Each announced street on the map. ``radius_m`` is a number, or a function
     of the street's limit (None when OSM has no single limit for it). A street or
@@ -478,25 +479,26 @@ def place(
             any_type, anchors, rivals, one_road
         )
 
+    one_street_keys = {loose_key(name)[1] for name in one_street if loose_key(name)[1]}
     result: dict[Announced, Placed] = {}
     for item in items:
         # A district we can't find means we can't tell which of the same-named
         # streets it is: better no circle than a dozen wrong ones. None: no district.
         anchors = _anchors(item.place, places) if item.place else None
         rivals = _rivals(item.place, elements) if item.place else []
-        # "LE-20" or "Auxiliar MU-30": a road known by its number is one road
+        # "LE-20", "Auxiliar MU-30", or a named split road in one_street: one road
         road = road_number(item.street)
-        numbered = bool(road)
+        one_road = bool(road) or loose_key(item.street)[1] in one_street_keys
         kind, core = street_key(item.street)
         same = [w for (k, c), g in ways.items() if c == core and k == kind for w in g]
         anyt = [w for (k, c), g in ways.items() if c == core for w in g]
-        runs, method = runs_of(same, anyt, anchors, rivals, numbered), "osm"
+        runs, method = runs_of(same, anyt, anchors, rivals, one_road), "osm"
         if not runs:
             lkind, lcore = loose_key(item.street)
             named = [(k, g) for (k, c), g in loose.items() if lcore and c == lcore]
             same = [w for k, g in named if k == lkind for w in g]
             anyt = [w for _, g in named for w in g]
-            runs, method = runs_of(same, anyt, anchors, rivals, numbered), "osm_fuzzy"
+            runs, method = runs_of(same, anyt, anchors, rivals, one_road), "osm_fuzzy"
         limit_known = True
         if not runs and road:
             # "Auxiliar MU-30" is the service road beside the MU-30: its own ways
@@ -514,7 +516,7 @@ def place(
                     ls: list[Line],
                     a: list[tuple[float, float]] = anchors,
                     r: list[tuple[float, float]] = rivals,
-                    n: bool = numbered,
+                    n: bool = one_road,
                 ) -> bool:
                     return bool(_near([(line, None) for line in ls], a, r, n))
 
@@ -523,7 +525,7 @@ def place(
                 found = geocoder.street(item.street, item.place, anchors or [])
             if found:
                 lines = [(line, None) for line in found.lines]
-                runs = _near(lines, anchors, rivals, numbered) if anchors else lines
+                runs = _near(lines, anchors, rivals, one_road) if anchors else lines
                 method = found.method
         limit = _limit(runs) if limit_known else None
         radius = radius_m(limit) if callable(radius_m) else radius_m
