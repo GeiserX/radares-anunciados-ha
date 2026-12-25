@@ -301,3 +301,14 @@ def test_murcia_one_street_keeps_split_pieces_of_named_arterials():
     pts = [(r.lat, r.lon) for r in radars]
     assert near(pts, at(0, 150), 200)
     assert near(pts, at(0, 950), 200)
+
+    # Street type is part of the key: Calle Norte does not match Costera Norte.
+    calle_a = way(3, "Calle Norte", at(0, 0), at(0, 300))
+    calle_b = way(4, "Calle Norte", at(0, 800), at(0, 1100))
+    payload2 = json.dumps({"elements": [churra, calle_a, calle_b]}).encode()
+    radars2 = murcia.to_radars(
+        [Announced("Calle Norte", "Churra")], payload2, date(2026, 12, 21), 150, None
+    )
+    pts2 = [(r.lat, r.lon) for r in radars2]
+    assert near(pts2, at(0, 150), 200)
+    assert not near(pts2, at(0, 950), 200)

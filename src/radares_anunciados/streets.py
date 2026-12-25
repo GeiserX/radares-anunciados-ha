@@ -479,7 +479,7 @@ def place(
             any_type, anchors, rivals, one_road
         )
 
-    one_street_keys = {loose_key(name)[1] for name in one_street if loose_key(name)[1]}
+    one_street_keys = {loose_key(name) for name in one_street if loose_key(name)[1]}
     result: dict[Announced, Placed] = {}
     for item in items:
         # A district we can't find means we can't tell which of the same-named
@@ -488,7 +488,7 @@ def place(
         rivals = _rivals(item.place, elements) if item.place else []
         # "LE-20", "Auxiliar MU-30", or a named split road in one_street: one road
         road = road_number(item.street)
-        one_road = bool(road) or loose_key(item.street)[1] in one_street_keys
+        one_road = bool(road) or loose_key(item.street) in one_street_keys
         kind, core = street_key(item.street)
         same = [w for (k, c), g in ways.items() if c == core and k == kind for w in g]
         anyt = [w for (k, c), g in ways.items() if c == core for w in g]
