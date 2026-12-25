@@ -33,6 +33,16 @@ PROVINCE = "30"
 TOWN = Town("Murcia", "30030", BBOX)
 CREDIT = "Policía Local de Murcia (lista semanal, leída en {}); geometría © OpenStreetMap"
 ATTRIBUTION = CREDIT.format("la prensa local")
+# Roads OSM maps in pieces more than CLUSTER_GAP_M apart that are one road across
+# Murcia (not namesakes in separate districts; checked in OSM on 2026-12-25).
+ONE_STREET = frozenset(
+    {
+        "Senda de Granada",
+        "Costera Norte",
+        "Carretera de la Fuensanta",
+    }
+)
+
 # The outlets the police's list is read in, credited by name in each radar.
 OUTLETS = {
     "laopiniondemurcia.es": "La Opinión de Murcia",
@@ -194,7 +204,9 @@ def to_radars(
     ``geocoder``."""
     start, end = week_of(published)
     radars: list[Radar] = []
-    for item, placed in place(items, overpass_json, radius_m, geocoder).items():
+    for item, placed in place(
+        items, overpass_json, radius_m, geocoder, one_street=ONE_STREET
+    ).items():
         centres = placed.centres
         if not centres:
             log.warning("could not place %s (%s) on the map; skipped", item.street, item.place)
