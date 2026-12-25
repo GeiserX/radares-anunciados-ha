@@ -48,12 +48,19 @@ line, such as `Cno. Tiñosa, RM-F6, Los Dolores`. The first part is the street a
 Murcia has a dozen streets called Avenida Juan Carlos I, so a name alone is not enough.
 
 1. Overpass finds each district, as a place node or a district boundary. "Santiago Zaraiche" in the
-   press matches "Santiago y Zaraiche" in OpenStreetMap.
+   press matches "Santiago y Zaraiche" in OpenStreetMap. When a name is used twice, the suburb wins
+   over a mere locality of that name.
 2. Overpass finds the ways with the street's name within 5 km of that district. Names are compared
    without accents, articles or "Don": "Avenida Juan de Borbón" matches "Avenida Don Juan de Borbón".
    When nothing of the stated type is near, another type is accepted. The press wrote "Calle
    Campillo" for what OpenStreetMap maps as "Carril Campillo".
-3. Only the stretch near the district is kept, then covered with circles that overlap, so a car
+3. Only one street is kept: ways more than 250 m apart are different streets of one name, and the
+   one nearest the district wins, so the "Calle Mayor" of Los Dolores is not also drawn in Puente
+   Tocinos. If that one is over 1 km from its district and on average four times nearer to another
+   town, village or suburb, it is the other's street, and the steps below look further. A list line
+   with no district is placed only when the town has one street of that name. The price: a street
+   OpenStreetMap maps in pieces more than 250 m apart keeps only its nearest piece.
+   Only the stretch near the district is kept, up to 1.5 km farther than its nearest point, then covered with circles that overlap, so a car
    anywhere on it is inside one. The circles are sized by the street's limit in OpenStreetMap, the
    one on most of the stretch (see below).
 
@@ -77,7 +84,8 @@ When that finds nothing, three more steps run, each only for the streets the ear
    the street type and small words go), and it lies within 5 km of the district when the district is
    on the map. Among equally close names the stated street type wins ("Avenida de Murcia" over a
    nearer "Carretera de Murcia"); another type is taken only when none of the stated one is there.
-   When the district is not on the map, the answer's address must name it. Several
+   When the district is not on the map, the answer's address must name it. So must the address of a
+   street more than 1 km from the district when others of that name are near. Several
    streets of the name and no district to choose between them give no answer. Every answer, an empty
    one too, is kept in `geocoded/<INE code>.json` in the cache folder: a street found is not asked
    again for 180 days, one not found for 14. A run asks each town at most 60 requests.

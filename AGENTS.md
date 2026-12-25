@@ -104,6 +104,9 @@ interferes with a radar signal is out of scope, whoever asks for it.
   "Radares actualizados" notification. A geocoder answer counts only inside the municipality, close
   to the announced name (`geocode.SIMILAR`) and within `NEAR_M` of the district, or naming the
   district in its address when the district is not on the map.
+- One announced street is one street on the map: the connected ways (`CLUSTER_GAP_M`) nearest its
+  district, and none if they lie at another district (`streets._elsewhere`). A road number is the
+  exception: its pieces are one road.
 - Nominatim: at most one request a second, `net.USER_AGENT`, every answer cached
   (`geocode.Geocoder`). Tests never reach a geocoder (`tests/conftest.py`).
 - `feed.yml` publishes from a self-hosted runner in Spain (job `publish`, `schedule` and

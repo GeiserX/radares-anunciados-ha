@@ -8,7 +8,8 @@ Juan de Borbón" matches OSM's "Avenida Don Juan de Borbón".
 Common names repeat: Murcia has a dozen "Avenida Juan Carlos I" and a "Calle
 Mayor" in most districts. So only the stretch of street near the district is
 kept (a ring road announced "a su paso por El Puntal" is not the whole ring
-road).
+road), and only of the one street nearest to it: ways far from each other are
+different streets of one name.
 """
 
 from __future__ import annotations
@@ -20,9 +21,9 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from .geo import cover, densify, distance_m
+from .geo import connected, cover, densify, distance_m
 from .model import Announced, WeeklyList  # noqa: F401  (sources import them from here)
 
 if TYPE_CHECKING:
@@ -30,6 +31,20 @@ if TYPE_CHECKING:
 
 NEAR_M = 5000  # a street farther than this from its district is not it
 CLIP_M = 1500  # keep the stretch up to this much farther than the nearest point
+# Ways of one name this near each other are one street: enough for a roundabout, a
+# junction or a dual carriageway. The nearest two "Calle Mayor" of Murcia are 366 m apart.
+CLUSTER_GAP_M = 250
+# With no district to choose by, the ways must all be one street; a wider gap is
+# allowed then, because the answer is that street or none.
+UNPLACED_GAP_M = 500
+OWN_M = 1000  # a street this near its district is the district's, whatever else is near
+RIVAL_RATIO = 4  # beyond it, one this many times nearer to another district is not its own
+
+# OSM ``place`` values. Neighbourhoods are not districts here: Murcia has over 200,
+# some named after the very street that crosses them ("Senda de Granada").
+_TOWNS = {"city", "town"}
+_DISTRICTS = {"village", "suburb"}
+_LOCALITIES = {"locality", "isolated_dwelling", "farm", "square"}
 
 STREET_TYPES = {
     "avenida",
@@ -169,17 +184,32 @@ def place_words(name: str) -> frozenset[str]:
     return frozenset(w for w in fold(name).split(" ") if w and w not in _PLACE_STOPWORDS)
 
 
-def _anchors(place: str, places: dict[str, list[tuple[float, float]]]) -> list[tuple[float, float]]:
-    """Points of the district. An exact name wins; otherwise every district
-    whose name holds all the announced words ('Los Martinez' finds 'Los
-    Martínez del Puerto')."""
+class District(NamedTuple):
+    """A name on the map: what kind of place it is, and its points."""
+
+    rank: int  # 0 a town or suburb, 1 a neighbourhood or a boundary, 2 a mere locality
+    points: list[tuple[float, float]]
+
+
+def _anchors(place: str, places: dict[str, District]) -> list[tuple[float, float]]:
+    """Points of the district. An exact name wins; otherwise the district whose
+    name holds all the announced words ('Los Martinez' finds 'Los Martínez del
+    Puerto'): the most important, then the one with fewest words more. Two
+    different names that tie give no points: nothing says which one it is."""
     exact = places.get(fold(place))
     if exact:
-        return exact
+        return exact.points
     wanted = place_words(place)
-    return [
-        p for name, pts in places.items() if wanted and wanted <= place_words(name) for p in pts
+    holding = [
+        ((d.rank, len(place_words(name))), place_words(name), d)
+        for name, d in places.items()
+        if wanted and wanted <= place_words(name)
     ]
+    best = min((h[0] for h in holding), default=None)
+    top = [h for h in holding if h[0] == best]
+    if len({words for _, words, _ in top}) != 1:
+        return []
+    return [p for _, _, d in top for p in d.points]
 
 
 def _regex(text: str) -> str:
@@ -212,7 +242,8 @@ def road_number(street: str) -> str | None:
 
 
 def places_query(items: list[Announced], bbox: tuple[float, float, float, float]) -> str:
-    """Step 1: every district named in the list (cheap: few elements carry place=*)."""
+    """Step 1: every district named in the list (cheap: few elements carry place=*),
+    and the other towns and districts, to tell when a street is theirs."""
     south, west, north, east = bbox
     # Loose on purpose (the district's longest word, anywhere in the name):
     # the press writes "Santiago Zaraiche" for OSM's "Santiago y Zaraiche".
@@ -225,6 +256,8 @@ def places_query(items: list[Announced], bbox: tuple[float, float, float, float]
         f'relation["boundary"="administrative"]["name"~"{_regex(w)}",i];'
         for w in words
     )
+    if places:
+        places += f'node["place"~"^({"|".join(sorted(_TOWNS | _DISTRICTS))})$"]["name"];'
     return f"[out:json][timeout:90][bbox:{south},{west},{north},{east}];({places});out center;"
 
 
@@ -253,14 +286,29 @@ def ways_query(
     return f"[out:json][timeout:90];({''.join(parts)});out geom;"
 
 
-def _places(elements: list[dict]) -> dict[str, list[tuple[float, float]]]:
-    places: dict[str, list[tuple[float, float]]] = {}
+def _places(elements: list[dict]) -> dict[str, District]:
+    """Every place by its folded name. A name used twice keeps its most important
+    place and what lies within ``NEAR_M`` of it (the boundary's centre): La
+    Arboleja is a suburb of Murcia and also two localities 10 and 20 km away, and
+    the centre of Murcia's boundary is in the country, 8 km from the city."""
+    found: dict[str, list[tuple[int, tuple[float, float]]]] = {}
     for el in elements:
-        name = el.get("tags", {}).get("name", "")
+        tags = el.get("tags", {})
         if el["type"] == "node":
-            places.setdefault(fold(name), []).append((el["lat"], el["lon"]))
+            kind = tags.get("place")
+            rank = 0 if kind in _DISTRICTS | _TOWNS else 2 if kind in _LOCALITIES else 1
+            point = (el["lat"], el["lon"])
         elif el["type"] == "relation" and "center" in el:
-            places.setdefault(fold(name), []).append((el["center"]["lat"], el["center"]["lon"]))
+            rank, point = 1, (el["center"]["lat"], el["center"]["lon"])
+        else:
+            continue
+        found.setdefault(fold(tags.get("name", "")), []).append((rank, point))
+    places = {}
+    for name, ranked in found.items():
+        top = min(rank for rank, _ in ranked)
+        heads = [p for rank, p in ranked if rank == top]
+        points = [p for _, p in ranked if any(distance_m(p, h) <= NEAR_M for h in heads)]
+        places[name] = District(top, points)
     return places
 
 
@@ -279,13 +327,24 @@ def maxspeed_kmh(tag: str | None) -> int | None:
     return int(match.group(1)) if match and int(match.group(1)) > 0 else None
 
 
-def _near(ways: list[Way], anchors: list[tuple[float, float]]) -> list[Way]:
+def _near(
+    ways: list[Way],
+    anchors: list[tuple[float, float]],
+    rivals: list[tuple[float, float]] | None = None,
+    one_road: bool = False,
+) -> list[Way]:
     """The stretch of the street near the district, as runs of points.
 
-    Keeps every point up to ``CLIP_M`` farther from the district than the
-    street's nearest point. A same-named street in the next district may slip
-    in; that costs an extra alert, while cutting a real stretch would cost a
-    missed one.
+    The ways are first split into separate streets (``CLUSTER_GAP_M``), and only
+    the one nearest the district is kept: the "Calle Mayor" of the next district
+    is another street, however near. Of that street, every point up to ``CLIP_M``
+    farther from the district than its nearest point stays, so a ring road is
+    not taken whole.
+
+    ``rivals`` are the other districts: when the nearest street lies at one of
+    them (``_elsewhere``), OSM does not have the announced one and nothing is
+    returned. ``one_road``: the ways carry one road number, so they are one road
+    however far apart its pieces are, and it passes many districts.
     """
     if not ways or not anchors:
         return []
@@ -293,15 +352,25 @@ def _near(ways: list[Way], anchors: list[tuple[float, float]]) -> list[Way]:
     def gap(p: tuple[float, float]) -> float:
         return min(distance_m(p, a) for a in anchors)
 
-    dense = [(densify(line, 20.0), speed) for line, speed in ways]
-    best = min(gap(p) for line, _ in dense for p in line)
+    dense = [
+        [(p, gap(p)) for p in densify(line, 20.0)] for line, _ in ways
+    ]  # each point with its distance to the district
+    street = list(range(len(ways)))
+    if not one_road:
+        parts = connected([[line] for line, _ in ways], CLUSTER_GAP_M)
+        street = min(parts, key=lambda part: min(d for i in part for _, d in dense[i]))
+    best = min(d for i in street for _, d in dense[i])
     if best > NEAR_M:
         return []
+    kept = [(p, d) for i in street for p, d in dense[i] if d <= best + CLIP_M]
+    if best > OWN_M and not one_road and _elsewhere(kept, rivals or []):
+        return []
     runs: list[Way] = []
-    for line, speed in dense:
+    for i in street:
+        speed = ways[i][1]
         run: Line = []
-        for p in line:
-            if gap(p) <= best + CLIP_M:
+        for p, d in dense[i]:
+            if d <= best + CLIP_M:
                 run.append(p)
             elif run:
                 runs.append((run, speed))
@@ -309,6 +378,42 @@ def _near(ways: list[Way], anchors: list[tuple[float, float]]) -> list[Way]:
         if run:
             runs.append((run, speed))
     return runs
+
+
+def _elsewhere(
+    stretch: list[tuple[tuple[float, float], float]], rivals: list[tuple[float, float]]
+) -> bool:
+    """Whether a stretch lies at another district: its points, each given with the
+    distance to its own district, are on average over ``RIVAL_RATIO`` times nearer
+    to one of ``rivals``.
+
+    Being nearer to another district is not enough: the police announce streets on
+    the edge of a district, up to 1.9 km from its place node. Over the published
+    feed of 25 Dec 2026 (41 streets) the right streets were at most 3.3 times nearer
+    to a neighbour, and the "Calle Mayor" of Barrio del Progreso, 1.3 km from Los
+    Dolores, was 5.2 times nearer to its own district."""
+    own = sum(d for _, d in stretch)
+    return any(sum(distance_m(p, r) for p, _ in stretch) * RIVAL_RATIO < own for r in rivals)
+
+
+def _rivals(place: str, elements: list[dict]) -> list[tuple[float, float]]:
+    """The place nodes of the districts and towns that are not ``place``. None for
+    a street announced in a whole town ("Avenida de Alicante, Murcia"): its
+    districts are part of it."""
+    wanted = place_words(place)
+    others = []
+    for el in elements:
+        tags = el.get("tags", {})
+        if el["type"] != "node" or tags.get("place") not in _DISTRICTS | _TOWNS:
+            continue
+        words = place_words(tags.get("name", ""))
+        if words == wanted and tags["place"] in _TOWNS:
+            return []
+        # "Guadalupe" and "Guadalupe de Maciascoque" are one place; a city's node
+        # stands for its centre, which its own districts surround
+        if tags["place"] != "city" and not (words <= wanted or wanted <= words):
+            others.append((el["lat"], el["lon"]))
+    return others
 
 
 def _limit(runs: list[Way]) -> int | None:
@@ -358,29 +463,39 @@ def place(
                     if _SIDE_ROAD.fullmatch(tags.get("highway", "")):
                         side_roads.setdefault(ref.strip().replace(" ", ""), []).append(way)
 
-    def runs_of(same_type: list[Way], any_type: list[Way], anchors) -> list[Way]:
+    def runs_of(
+        same_type: list[Way], any_type: list[Way], anchors, rivals, one_road: bool
+    ) -> list[Way]:
         if anchors is None:
-            return same_type or any_type
+            ways = same_type or any_type
+            # several streets of the name and no district to choose by: none
+            groups = [[line] for line, _ in ways]
+            return ways if one_road or len(connected(groups, UNPLACED_GAP_M)) == 1 else []
         # The press writes "Calle Campillo" for what is mapped as "Carril
         # Campillo": fall back to any street type only if none of the stated
         # type is near the district.
-        return _near(same_type, anchors) or _near(any_type, anchors)
+        return _near(same_type, anchors, rivals, one_road) or _near(
+            any_type, anchors, rivals, one_road
+        )
 
     result: dict[Announced, Placed] = {}
     for item in items:
         # A district we can't find means we can't tell which of the same-named
         # streets it is: better no circle than a dozen wrong ones. None: no district.
         anchors = _anchors(item.place, places) if item.place else None
+        rivals = _rivals(item.place, elements) if item.place else []
+        # "LE-20": a road known by its number is one road, in however many pieces
+        numbered = bool(ROAD_NUMBER.fullmatch(item.street.strip()))
         kind, core = street_key(item.street)
         same = [w for (k, c), g in ways.items() if c == core and k == kind for w in g]
         anyt = [w for (k, c), g in ways.items() if c == core for w in g]
-        runs, method = runs_of(same, anyt, anchors), "osm"
+        runs, method = runs_of(same, anyt, anchors, rivals, numbered), "osm"
         if not runs:
             lkind, lcore = loose_key(item.street)
             named = [(k, g) for (k, c), g in loose.items() if lcore and c == lcore]
             same = [w for k, g in named if k == lkind for w in g]
             anyt = [w for _, g in named for w in g]
-            runs, method = runs_of(same, anyt, anchors), "osm_fuzzy"
+            runs, method = runs_of(same, anyt, anchors, rivals, numbered), "osm_fuzzy"
         road = road_number(item.street)
         limit_known = True
         if not runs and road:
@@ -388,14 +503,16 @@ def place(
             # when OSM tags them with the number, else the main road's, but then
             # without the main road's limit (120 would draw motorway-sized circles
             # for a radar on a 50 road): the circles cover the main road too.
-            runs, method = runs_of(side_roads.get(road, []), [], anchors), "osm_road"
+            runs, method = runs_of(side_roads.get(road, []), [], anchors, [], True), "osm_road"
             if not runs:
-                runs, limit_known = runs_of(roads.get(road, []), [], anchors), False
+                runs = runs_of(roads.get(road, []), [], anchors, [], True)
+                limit_known = False
         if not runs and geocoder is not None:
             found = geocoder.street(item.street, item.place, anchors or [])
             if found:
                 lines = [(line, None) for line in found.lines]
-                runs, method = (_near(lines, anchors) if anchors else lines), found.method
+                runs = _near(lines, anchors, rivals) if anchors else lines
+                method = found.method
         limit = _limit(runs) if limit_known else None
         radius = radius_m(limit) if callable(radius_m) else radius_m
         centres = cover([line for line, _ in runs], radius)

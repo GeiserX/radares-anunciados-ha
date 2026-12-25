@@ -38,6 +38,7 @@ from email.utils import parsedate_to_datetime
 from html import unescape
 
 from .. import net
+from ..geo import cover
 from ..geocode import CARTOCIUDAD_CREDIT, SIMILAR, Geocoder, Town, geometry_credit
 from ..model import Radar, SourceResult
 from ..streetnames import expand, same_words, split
@@ -463,6 +464,10 @@ class StreetMap:
 
     def centres(self, found: Found, radius_m: float) -> list[tuple[float, float]]:
         """Circles along the found ways (near the bracketed place, if any)."""
+        if found.item.place is None:
+            # ``find`` has checked that they are one street (``GAP_M``, ``ONE_STREET``)
+            lines = [[(g["lat"], g["lon"]) for g in w["geometry"]] for w in found.ways]
+            return cover(lines, radius_m)
         name = found.item.street
         elements = list(self.places) + [
             {**w, "tags": {**w.get("tags", {}), "name": name}} for w in found.ways
