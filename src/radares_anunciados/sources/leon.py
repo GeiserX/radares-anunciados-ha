@@ -27,7 +27,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import math
 import re
 import time
 from collections import Counter
@@ -38,11 +37,19 @@ from email.utils import parsedate_to_datetime
 from html import unescape
 
 from .. import net
-from ..geo import cover
+from ..geo import connected, cover
 from ..geocode import CARTOCIUDAD_CREDIT, SIMILAR, Geocoder, Town, geometry_credit
 from ..model import Radar, SourceResult
 from ..streetnames import expand, same_words, split
-from ..streets import Announced, WeeklyList, fold, loose_key, place, place_words, similarity
+from ..streets import (
+    Announced,
+    WeeklyList,
+    fold,
+    loose_key,
+    place,
+    place_words,
+    similarity,
+)
 from .base import PUBLIC_SECTOR_REUSE, Context, Source
 
 log = logging.getLogger(__name__)
@@ -319,13 +326,11 @@ def _refs(way: dict) -> set[str]:
 
 
 def _groups(ways: list[dict]) -> int:
-    """How many places, ``GAP_M`` apart or more, the ways lie in (by bounding box).
+    """How many places, ``GAP_M`` apart or more, the ways lie in (by actual geometry).
     Ways with a road number in common are one road, however far apart."""
-    boxes = [_box([(g["lat"], g["lon"]) for g in w["geometry"]]) for w in ways]
+    lines = [[(g["lat"], g["lon"]) for g in w["geometry"]] for w in ways]
     refs = [_refs(w) for w in ways]
-    dlat = GAP_M / 111_320
-    dlon = GAP_M / (111_320 * math.cos(math.radians(BBOX[0])))
-    parent = list(range(len(boxes)))
+    parent = list(range(len(ways)))
 
     def root(i: int) -> int:
         while parent[i] != i:
@@ -333,17 +338,14 @@ def _groups(ways: list[dict]) -> int:
             i = parent[i]
         return i
 
-    for i, a in enumerate(boxes):
+    for group in connected([[line] for line in lines], GAP_M):
+        for idx in group[1:]:
+            parent[root(idx)] = root(group[0])
+    for i in range(len(ways)):
         for j in range(i):
-            b = boxes[j]
-            if refs[i] & refs[j] or (
-                a[0] - dlat <= b[2]
-                and b[0] - dlat <= a[2]
-                and a[1] - dlon <= b[3]
-                and b[1] - dlon <= a[3]
-            ):
+            if refs[i] & refs[j]:
                 parent[root(i)] = root(j)
-    return len({root(i) for i in range(len(boxes))})
+    return len({root(i) for i in range(len(ways))})
 
 
 @dataclass(frozen=True)
@@ -465,7 +467,7 @@ class StreetMap:
     def centres(self, found: Found, radius_m: float) -> list[tuple[float, float]]:
         """Circles along the found ways (near the bracketed place, if any)."""
         if found.item.place is None:
-            # ``find`` has checked that they are one street (``GAP_M``, ``ONE_STREET``)
+            # ``find`` checked real geometry connectivity (``_groups``, ``ONE_STREET``)
             lines = [[(g["lat"], g["lon"]) for g in w["geometry"]] for w in found.ways]
             return cover(lines, radius_m)
         name = found.item.street

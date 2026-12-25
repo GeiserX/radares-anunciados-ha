@@ -484,8 +484,9 @@ def place(
         # streets it is: better no circle than a dozen wrong ones. None: no district.
         anchors = _anchors(item.place, places) if item.place else None
         rivals = _rivals(item.place, elements) if item.place else []
-        # "LE-20": a road known by its number is one road, in however many pieces
-        numbered = bool(ROAD_NUMBER.fullmatch(item.street.strip()))
+        # "LE-20" or "Auxiliar MU-30": a road known by its number is one road
+        road = road_number(item.street)
+        numbered = bool(road)
         kind, core = street_key(item.street)
         same = [w for (k, c), g in ways.items() if c == core and k == kind for w in g]
         anyt = [w for (k, c), g in ways.items() if c == core for w in g]
@@ -496,7 +497,6 @@ def place(
             same = [w for k, g in named if k == lkind for w in g]
             anyt = [w for _, g in named for w in g]
             runs, method = runs_of(same, anyt, anchors, rivals, numbered), "osm_fuzzy"
-        road = road_number(item.street)
         limit_known = True
         if not runs and road:
             # "Auxiliar MU-30" is the service road beside the MU-30: its own ways
@@ -508,10 +508,22 @@ def place(
                 runs = runs_of(roads.get(road, []), [], anchors, [], True)
                 limit_known = False
         if not runs and geocoder is not None:
-            found = geocoder.street(item.street, item.place, anchors or [])
+            if anchors and hasattr(geocoder, "_candidates"):
+
+                def accept(
+                    ls: list[Line],
+                    a: list[tuple[float, float]] = anchors,
+                    r: list[tuple[float, float]] = rivals,
+                    n: bool = numbered,
+                ) -> bool:
+                    return bool(_near([(line, None) for line in ls], a, r, n))
+
+                found = geocoder.street(item.street, item.place, anchors, accept=accept)
+            else:
+                found = geocoder.street(item.street, item.place, anchors or [])
             if found:
                 lines = [(line, None) for line in found.lines]
-                runs = _near(lines, anchors, rivals) if anchors else lines
+                runs = _near(lines, anchors, rivals, numbered) if anchors else lines
                 method = found.method
         limit = _limit(runs) if limit_known else None
         radius = radius_m(limit) if callable(radius_m) else radius_m

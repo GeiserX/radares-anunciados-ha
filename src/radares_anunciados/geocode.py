@@ -34,6 +34,7 @@ import logging
 import re
 import time
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -162,15 +163,20 @@ class Geocoder:
     # ---- choosing -------------------------------------------------------
 
     def street(
-        self, street: str, district: str | None, anchors: list[tuple[float, float]]
+        self,
+        street: str,
+        district: str | None,
+        anchors: list[tuple[float, float]],
+        accept: Callable[[list[Line]], bool] | None = None,
     ) -> Found | None:
         """The announced street's line, or None. ``anchors`` are the district's
-        points on the map ([] when it has no district or it is not on the map)."""
+        points on the map ([] when it has no district or it is not on the map).
+        ``accept`` can reject a provider's chosen lines so the next provider is tried."""
         for provider in ("cartociudad", "nominatim"):
             candidates = self._candidates(provider, street, district)
             if candidates:
                 found = choose(street, district, anchors, candidates)
-                if found:
+                if found and (accept is None or accept(found["lines"])):
                     return Found(found["lines"], provider, found["name"])
         return None
 
