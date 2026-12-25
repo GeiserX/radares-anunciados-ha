@@ -16,7 +16,8 @@ in order:
 An answer counts only if it is a street of that municipality whose name is the
 announced one or close to it (``streets.similarity``), and, when the district
 is on the map, lies within ``streets.NEAR_M`` of it. A district not on the map
-must then appear in the answer's own address. Several streets of that name
+must then appear in the answer's own address, and so must one more than
+``streets.OWN_M`` away when the name has other streets near. Several streets of that name
 and no district to choose between them gives no answer: a wrong street costs
 an alert in the wrong place.
 
@@ -33,12 +34,24 @@ import logging
 import re
 import time
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from . import net
-from .geo import distance_m
-from .streets import NEAR_M, Line, fold, place_words, similarity, street_key
+from .geo import connected, distance_m
+from .streets import (
+    CLUSTER_GAP_M,
+    NEAR_M,
+    OWN_M,
+    UNPLACED_GAP_M,
+    Line,
+    fold,
+    place_words,
+    road_number,
+    similarity,
+    street_key,
+)
 
 log = logging.getLogger(__name__)
 
@@ -151,15 +164,20 @@ class Geocoder:
     # ---- choosing -------------------------------------------------------
 
     def street(
-        self, street: str, district: str | None, anchors: list[tuple[float, float]]
+        self,
+        street: str,
+        district: str | None,
+        anchors: list[tuple[float, float]],
+        accept: Callable[[list[Line]], bool] | None = None,
     ) -> Found | None:
         """The announced street's line, or None. ``anchors`` are the district's
-        points on the map ([] when it has no district or it is not on the map)."""
+        points on the map ([] when it has no district or it is not on the map).
+        ``accept`` can reject a provider's chosen lines so the next provider is tried."""
         for provider in ("cartociudad", "nominatim"):
             candidates = self._candidates(provider, street, district)
             if candidates:
                 found = choose(street, district, anchors, candidates)
-                if found:
+                if found and (accept is None or accept(found["lines"])):
                     return Found(found["lines"], provider, found["name"])
         return None
 
@@ -199,6 +217,8 @@ def choose(
     name wins, then the stated street type ("Avenida", "Carretera"), and only
     then the distance to the district: a namesake of another type is taken
     only when none of the stated type is there, as ``streets.place`` does.
+    Of several streets of the name, one farther than ``OWN_M`` from the district
+    counts only if its address names the district.
     """
     named = [
         ((similarity(street, c["name"]), same_kind(street, c["name"])), c)
@@ -208,6 +228,7 @@ def choose(
     named = [(s, c) for s, c in named if s[0] >= SIMILAR]
     if not named:
         return None
+    numbered = bool(road_number(street))
     if anchors:
         near = [(s, _gap(c["lines"], anchors), c) for s, c in named]
         near = [n for n in near if n[1] <= NEAR_M]
@@ -217,32 +238,45 @@ def choose(
         # its other pieces: CartoCiudad keeps one street as several records
         # ("CALLE MAYOR, El Raal")
         best = max(n[0] for n in near)
-        top = [n for n in near if n[0] == best]
-        first = min(top, key=lambda n: n[1])[2]
-        pieces = [c for _, _, c in top if _together([first["lines"], c["lines"]])]
-        return {"name": first["name"], "lines": [line for c in pieces for line in c["lines"]]}
+        top = sorted((n for n in near if n[0] == best), key=lambda n: n[1])
+        if numbered:
+            lines = [line for _, _, c in top for line in c["lines"]]
+            return {"name": top[0][2]["name"], "lines": lines}
+        streets = connected([c["lines"] for _, _, c in top], CLUSTER_GAP_M)
+        # nearest first: a street's first index is its nearest piece
+        for part in streets:
+            pieces = [top[i][2] for i in part]
+            if (
+                len(streets) == 1
+                or not district
+                or top[part[0]][1] <= OWN_M
+                or any(_names(c, district) for c in pieces)
+            ):
+                lines = [line for c in pieces for line in c["lines"]]
+                return {"name": pieces[0]["name"], "lines": lines}
+        log.info("%s: %d streets of that name, none in %s", street, len(streets), district)
+        return None
     if district:
-        wanted = place_words(district)
-        named = [(s, c) for s, c in named if wanted <= set(fold(c.get("where", "")).split())]
+        named = [(s, c) for s, c in named if _names(c, district)]
         if not named:
             return None
     best = max(s for s, _ in named)
     top = [c for s, c in named if s == best]
     names = {fold(c["name"]) for c in top}
-    if len(top) > 1 and not _together([c["lines"] for c in top]):
+    if not numbered and len(top) > 1 and not _together([c["lines"] for c in top]):
         log.info("%s: %d streets of that name and nothing to choose by", street, len(names))
         return None
     return {"name": top[0]["name"], "lines": [line for c in top for line in c["lines"]]}
 
 
-def _together(groups: list[list[Line]], gap_m: float = 500) -> bool:
-    """Whether every group of lines lies within ``gap_m`` of the first: pieces
-    of one street, not two streets of one name."""
-    first = [p for line in groups[0] for p in line]
-    return all(
-        min(distance_m(p, q) for line in g for p in line for q in first) <= gap_m
-        for g in groups[1:]
-    )
+def _names(candidate: dict, district: str) -> bool:
+    """Whether the candidate's address names the district."""
+    return place_words(district) <= set(fold(candidate.get("where", "")).split())
+
+
+def _together(groups: list[list[Line]]) -> bool:
+    """Whether the groups of lines are pieces of one street, not two streets of one name."""
+    return len(connected(groups, UNPLACED_GAP_M)) == 1
 
 
 # ---- CartoCiudad ----------------------------------------------------------

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- A street of a police list is no longer drawn in the districts next to its own. "Calle Mayor (Los
+  Dolores)" in Murcia had circles in Puente Tocinos and Barrio del Progreso too, because every street
+  of the name within 1.5 km more than the nearest was kept. Now ways more than 250 m apart count as
+  different streets, and only the one nearest the district is kept. A street that lies at another
+  district is not taken at all: the search goes on to other spellings and the geocoders, and the
+  street is reported as unplaced if they do not have it. A street listed with no district is placed
+  only when the town has one of that name. A street OpenStreetMap maps in pieces more than 250 m
+  apart keeps only the piece nearest the district. The Overpass query for the districts now asks for
+  the other towns, villages and suburbs too.
+
 ## 0.4.1 (2026-10-29)
 
 - First image of the 0.4 line. The 0.4.0 tag published no image: the release workflow ran its own

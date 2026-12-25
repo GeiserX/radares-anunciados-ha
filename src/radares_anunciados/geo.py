@@ -39,6 +39,43 @@ def densify(line: list[tuple[float, float]], every_m: float) -> list[tuple[float
     return points
 
 
+def connected(groups: list[list[list[tuple[float, float]]]], gap_m: float) -> list[list[int]]:
+    """The groups of lines that hang together, as lists of indexes into ``groups``.
+
+    Two groups are joined when a point of one lies within ``gap_m`` of a point of
+    the other (lines are read every 20 m), and joins chain: a street's first and
+    last way are one street through the ways between them.
+    """
+    dense = [[p for line in g if line for p in densify(line, 20.0)] for g in groups]
+    parts: list[list[int]] = []
+    for i, points in enumerate(dense):
+        joined = [part for part in parts if any(_touch(points, dense[j], gap_m) for j in part)]
+        parts = [part for part in parts if part not in joined]
+        parts.append(sorted([i, *(j for part in joined for j in part)]))
+    return sorted(parts)
+
+
+def _touch(a: list[tuple[float, float]], b: list[tuple[float, float]], gap_m: float) -> bool:
+    """Whether a point of ``a`` lies within ``gap_m`` of one of ``b``."""
+    a, b = _beside(a, b, gap_m), _beside(b, a, gap_m)
+    return any(distance_m(p, q) <= gap_m for p in a for q in b)
+
+
+def _beside(
+    points: list[tuple[float, float]], others: list[tuple[float, float]], gap_m: float
+) -> list[tuple[float, float]]:
+    """The points inside the box of ``others`` grown by ``gap_m``: most ways are far
+    apart, and this spares comparing them point by point."""
+    if not points or not others:
+        return []
+    lats, lons = [p[0] for p in others], [p[1] for p in others]
+    dlat = math.degrees(gap_m / EARTH_M) * 1.01
+    dlon = dlat / max(0.01, math.cos(math.radians(max(map(abs, lats)) + dlat)))
+    south, north = min(lats) - dlat, max(lats) + dlat
+    west, east = min(lons) - dlon, max(lons) + dlon
+    return [p for p in points if south <= p[0] <= north and west <= p[1] <= east]
+
+
 def cover(lines: list[list[tuple[float, float]]], radius_m: float) -> list[tuple[float, float]]:
     """Centres of circles of ``radius_m`` that together cover every line.
 
