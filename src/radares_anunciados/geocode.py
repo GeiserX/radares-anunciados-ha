@@ -48,6 +48,7 @@ from .streets import (
     Line,
     fold,
     place_words,
+    road_number,
     similarity,
     street_key,
 )
@@ -227,6 +228,7 @@ def choose(
     named = [(s, c) for s, c in named if s[0] >= SIMILAR]
     if not named:
         return None
+    numbered = bool(road_number(street))
     if anchors:
         near = [(s, _gap(c["lines"], anchors), c) for s, c in named]
         near = [n for n in near if n[1] <= NEAR_M]
@@ -237,6 +239,9 @@ def choose(
         # ("CALLE MAYOR, El Raal")
         best = max(n[0] for n in near)
         top = sorted((n for n in near if n[0] == best), key=lambda n: n[1])
+        if numbered:
+            lines = [line for _, _, c in top for line in c["lines"]]
+            return {"name": top[0][2]["name"], "lines": lines}
         streets = connected([c["lines"] for _, _, c in top], CLUSTER_GAP_M)
         # nearest first: a street's first index is its nearest piece
         for part in streets:
@@ -258,7 +263,7 @@ def choose(
     best = max(s for s, _ in named)
     top = [c for s, c in named if s == best]
     names = {fold(c["name"]) for c in top}
-    if len(top) > 1 and not _together([c["lines"] for c in top]):
+    if not numbered and len(top) > 1 and not _together([c["lines"] for c in top]):
         log.info("%s: %d streets of that name and nothing to choose by", street, len(names))
         return None
     return {"name": top[0]["name"], "lines": [line for c in top for line in c["lines"]]}

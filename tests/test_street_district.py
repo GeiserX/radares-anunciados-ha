@@ -265,6 +265,13 @@ def test_a_geocoded_line_at_another_district_is_not_drawn():
     assert centres(HERE, AQUI, node("Allá", at(2100, 150), "suburb"), geocoder=Geo()) == []
 
 
+def test_numbered_road_keeps_separate_geocoder_records():
+    p1 = {"name": "MU-30", "where": "Murcia", "lines": [[at(0, 0), at(0, 300)]]}
+    p2 = {"name": "MU-30", "where": "Murcia", "lines": [[at(0, 900), at(0, 1200)]]}
+    assert len(choose("MU-30", "Aquí", [O], [p1, p2])["lines"]) == 2
+    assert len(choose("MU-30", None, [], [p1, p2])["lines"]) == 2
+
+
 # ---- León -------------------------------------------------------------------------
 
 
