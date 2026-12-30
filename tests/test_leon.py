@@ -181,6 +181,59 @@ def test_unreadable_council_pdf_still_tries_ileon(monkeypatch):
     assert failed and schedule.url == ARTICLE_28
 
 
+def test_pdf_extract_text_type_error_falls_back_to_ileon(monkeypatch):
+    path = "/es/actualidad/noticias/articulos/SiteAssets/radares.pdf"
+    post = leon.Post("post", date(2026, 9, 28), 2026, 10, f'<a href="{path}">PDF</a>')
+    leon.remember_posts([post])
+    fake_net(monkeypatch, pages(**{RSS_URL: "", "https://aytoleon.es" + path: b"pdf"}))
+    reader = Mock()
+    page_mock = Mock()
+    page_mock.extract_text.side_effect = TypeError("broken stream /Length null")
+    reader.return_value.pages = [page_mock]
+    monkeypatch.setattr(leon, "PdfReader", reader)
+    (schedule,), failed = leon.schedules(THURSDAY, 60)
+    assert failed and schedule.url == ARTICLE_28
+
+
+def test_pdf_with_every_page_rejected_records_failure_and_preserves_last_good(monkeypatch):
+    path = "/es/actualidad/noticias/articulos/SiteAssets/radares.pdf"
+    post = leon.Post("post", date(2026, 9, 28), 2026, 10, f'<a href="{path}">PDF</a>')
+    leon.remember_posts([post])
+    sitemap = page("ileon_sitemap_2026_09.xml").replace("radares-moviles-leon", "otra-cosa")
+    fake_net(
+        monkeypatch,
+        pages(**{RSS_URL: "", SITEMAP_SEP: sitemap, "https://aytoleon.es" + path: b"pdf"}),
+    )
+    reader = Mock()
+    bad_page = Mock()
+    bad_page.extract_text.return_value = "Portada sin tabla"
+    reader.return_value.pages = [bad_page]
+    monkeypatch.setattr(leon, "PdfReader", reader)
+    found, failed = leon.schedules(THURSDAY, 60)
+    assert found == [] and len(failed) == 1
+    with pytest.raises(OSError):
+        leon.fetch(ctx(THURSDAY))
+
+
+def test_pdf_with_one_rejected_page_keeps_readable_pages(monkeypatch):
+    path = "/es/actualidad/noticias/articulos/SiteAssets/radares.pdf"
+    post = leon.Post("post", date(2026, 12, 29), 2027, 1, f'<a href="{path}">PDF</a>')
+    leon.remember_posts([post])
+    url = "https://aytoleon.es" + path
+    sitemap = leon.ILEON_SITEMAP.format(year=2026, month=12)
+    fake_net(monkeypatch, {RSS_URL: "", url: b"pdf", sitemap: ""})
+    reader = Mock()
+    cover_page = Mock()
+    cover_page.extract_text.return_value = "Portada Ayuntamiento de León"
+    valid_page = Mock()
+    valid_page.extract_text.return_value = JANUARY_PAGE
+    reader.return_value.pages = [cover_page, valid_page]
+    monkeypatch.setattr(leon, "PdfReader", reader)
+    (schedule,), failed = leon.schedules(date(2026, 12, 28), 60)
+    assert len(failed) == 1
+    assert {s.day for s in schedule.slots} == {date(2027, 1, 1), date(2027, 1, 2), date(2027, 1, 3)}
+
+
 def test_ileon_week_of_28_september_crosses_into_october():
     published, slots = leon.parse_ileon(page("ileon_2026-09-28.html"))
     assert published == date(2026, 9, 28)

@@ -38,7 +38,6 @@ from html import unescape
 from io import BytesIO
 
 from pypdf import PdfReader
-from pypdf.errors import PyPdfError
 
 from .. import net
 from ..geo import connected, cover
@@ -531,7 +530,7 @@ def _get(url: str, max_age_s: int) -> str:
     return net.cached_get(url, headers=BROWSER, max_age_s=max_age_s).decode("utf-8", "replace")
 
 
-def _pdf_slots(post: Post, max_age_s: int) -> list[Slot]:
+def _pdf_slots(post: Post, max_age_s: int, failed: list[OSError]) -> list[Slot]:
     link = re.search(r'href="(/es/actualidad/noticias/articulos/SiteAssets/[^"]+\.pdf)"', post.body)
     if not link:
         return []
@@ -539,13 +538,20 @@ def _pdf_slots(post: Post, max_age_s: int) -> list[Slot]:
     data = net.cached_get(url, headers=BROWSER, max_age_s=max_age_s)
     try:
         reader = PdfReader(BytesIO(data))
-        return [
-            slot
-            for page in reader.pages
-            for slot in parse_pdf_page(page.extract_text(), post.year, post.month)
-        ]
-    except (PyPdfError, ValueError) as exc:
+        texts = [page.extract_text() or "" for page in reader.pages]
+    except Exception as exc:
         raise OSError(f"unreadable León schedule at {url}: {exc}") from exc
+    if not texts:
+        failed.append(OSError(f"unreadable León schedule at {url}: empty PDF"))
+        return []
+    slots: list[Slot] = []
+    for idx, text in enumerate(texts, 1):
+        page_slots = parse_pdf_page(text, post.year, post.month)
+        if page_slots:
+            slots.extend(page_slots)
+        else:
+            failed.append(OSError(f"unreadable León schedule page {idx} at {url}"))
+    return slots
 
 
 def schedules(day: date, max_age_s: int) -> tuple[list[Schedule], list[OSError]]:
@@ -565,7 +571,7 @@ def schedules(day: date, max_age_s: int) -> tuple[list[Schedule], list[OSError]]
         if post is None:
             continue
         try:
-            slots = parse_council(post.body, year, month) or _pdf_slots(post, max_age_s)
+            slots = parse_council(post.body, year, month) or _pdf_slots(post, max_age_s, failed)
         except OSError as exc:
             log.warning("could not read the León PDF for %d-%02d: %s", year, month, exc)
             failed.append(exc)
