@@ -173,9 +173,18 @@ def status(found: Collected, now: float) -> dict:
     "stale" (this run failed; its last good result is in the feed, from
     ``data_time``) or "missing" (never fetched here; it adds nothing). Places
     people report and no source publishes count as ``reported``, not as radars."""
-    in_feed: dict[str, int] = {}
-    for item in [*found.radars, *found.stretches]:
-        in_feed[item.source] = in_feed.get(item.source, 0) + 1
+    day = today_in_spain(now)
+    # Stretch features are always active and have no validity dates.
+    in_feed = Counter(s.source for s in found.stretches)
+    active_in_feed = in_feed.copy()
+    last_valid_to: dict[str, str] = {}
+    for radar in found.radars:
+        key = radar.source
+        in_feed[key] += 1
+        if radar.active and radar.active_on(day):
+            active_in_feed[key] += 1
+        if radar.valid_to:
+            last_valid_to[key] = max(last_valid_to.get(key, ""), radar.valid_to.isoformat())
     rows = []
     for o in found.outcomes:
         source = sources.REGISTRY[o.key]
@@ -188,7 +197,9 @@ def status(found: Collected, now: float) -> dict:
                 "radars": len(o.result.radars) - reported,
                 "stretches": len(o.result.stretches),
                 "reported": reported,
-                "in_feed": in_feed.get(o.key, 0),
+                "in_feed": in_feed[o.key],
+                "active_in_feed": active_in_feed[o.key],
+                "last_valid_to": last_valid_to.get(o.key),
                 "data_time": _iso(o.fetched_at),
                 "updated": o.result.updated,
                 "error": o.error[:300],

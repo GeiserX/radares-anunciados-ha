@@ -2,6 +2,7 @@ from datetime import date
 from pathlib import Path
 
 from radares_anunciados.geo import distance_m
+from radares_anunciados.sources import murcia
 from radares_anunciados.sources.murcia import candidates, parse_article, parse_item, to_radars
 from radares_anunciados.streets import Announced, locate, street_key
 
@@ -67,6 +68,27 @@ def test_candidates_only_this_week():
     assert [d for d, _ in this_week] == [date(2026, 9, 28)]
     assert candidates(sitemap, date(2026, 9, 23))[0][0] == date(2026, 9, 21)
     assert candidates(sitemap, date(2026, 10, 5)) == []  # next Monday: not out yet
+
+
+def test_december_28_does_not_reuse_the_previous_weeks_list(monkeypatch):
+    indexes = {
+        murcia.LAOPINION_SITEMAP: (
+            b"<loc>https://www.laopiniondemurcia.es/murcia/2026/12/21/"
+            b"son-lugares-instalaran-radares-semana-137703786.html</loc>"
+            b"<lastmod>2026-12-28</lastmod>"
+        ),
+        murcia.MURCIAACTUALIDAD_RSS: (
+            b"<link>https://www.murciaactualidad.com/articulo/sucesos/"
+            b"radar-semana/20261221120319032337.html</link>"
+        ),
+    }
+    for index in indexes.values():
+        assert candidates(index.decode(), date(2026, 12, 27))
+    monkeypatch.setattr(murcia.net, "get", lambda url, **kw: indexes[url])
+    monday = date(2026, 12, 28)
+    radars, status = murcia.fetch(monday)
+    assert radars == [] and status.streets == []
+    assert status.week == monday and status.published is None
 
 
 def test_street_key_drops_bare_article():

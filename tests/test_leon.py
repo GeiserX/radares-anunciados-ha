@@ -2,6 +2,7 @@ import json
 import os
 from datetime import date
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -99,6 +100,85 @@ def test_september_table():
 def test_a_pdf_month_has_no_table():
     # July 2026 was a PDF attachment: no slots, so iLeón covers those days
     assert leon.parse_council(page("leon_council_2026-07_body.html"), 2026, 7) == []
+
+
+# Text extracted from the first page of the council's 29 December 2026 attachment.
+JANUARY_PAGE = """SEMANA 1  ·  del 1 al 3 de enero de 2027
+DÍA ☀  TURNO DE MAÑANA ☾  TURNO DE TARDE
+1
+VIERNES
+FESTIVO
+P.º Salamanca  Fray Luis de León
+Ingeniero Sáenz Miera  Avda. Peregrinos
+Pendón de Baeza  Avda. Padre Isla
+Alcalde Miguel Castaño  Fernández Ladreda
+Avda. San Froilán  Reyes Leoneses
+2
+SÁBADO
+San Juan Bosco  Reyes Leoneses
+Avda. Europa  José María Suárez González
+Avda. Portugal  Ctra. Vilecha
+Fernández Ladreda  Fernández Ladreda
+LE-20 (Mariano Andrés)  Avda. Madrid
+3
+DOMINGO
+Avda. Roma  Gutiérrez Mellado
+San Juan Bosco  Avda. Europa
+Joaquín González Vecín  P.º Salamanca
+Corredera  Corredera
+Avda. Nocedo  Reyes Leoneses"""
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("enero", "febrero"),
+        ("2027", "2026"),
+        ("VIERNES", "LUNES"),
+        ("2\nSÁBADO", "3\nSÁBADO"),
+        ("Salamanca  Fray", "Salamanca Fray"),
+        ("Corredera  Corredera\n", ""),
+    ],
+)
+def test_pdf_rejects_the_wrong_month_or_shifted_columns_and_days(change):
+    assert leon.parse_pdf_page(JANUARY_PAGE.replace(*change), 2027, 1) == []
+
+
+def test_january_pdf_covers_only_its_own_days(monkeypatch, street_map):
+    path = (
+        "/es/actualidad/noticias/articulos/SiteAssets/Lists/EntradasDeBlog/Noticias2/"
+        "29122026%20Radares%20mes%20de%20enero%202027.pdf"
+    )
+    rss = f"""<item><title>Ubicación de radares mes de enero</title>
+    <pubDate>Tue, 29 Dec 2026 12:00:00 GMT</pubDate>
+    <link>https://aytoleon.es/ViewPost.aspx?ID=7185</link>
+    <description><![CDATA[<a href="{path}">Radares mes de enero 2027.pdf</a>]]></description>
+    </item>"""
+    url = "https://aytoleon.es" + path
+    sitemap = leon.ILEON_SITEMAP.format(year=2026, month=12)
+    calls = fake_net(monkeypatch, {RSS_URL: rss, url: b"pdf", sitemap: ""})
+    reader = Mock()
+    reader.return_value.pages = [Mock()]
+    reader.return_value.pages[0].extract_text.return_value = JANUARY_PAGE
+    monkeypatch.setattr(leon, "PdfReader", reader)
+    (schedule,), failed = leon.schedules(date(2026, 12, 28), 60)
+    assert calls == [RSS_URL, url, sitemap] and not failed
+    assert schedule.published == date(2026, 12, 29)
+    assert [s.day for s in schedule.slots] == [
+        date(2027, 1, d) for d in (1, 2, 3) for _ in range(10)
+    ]
+    assert all(s.maxspeed is None for s in schedule.slots)
+    assert street_map.announced(schedule.slots[0].text) == Announced("Paseo Salamanca", None)
+    assert schedule.slots[-1].text == "Reyes Leoneses"
+
+
+def test_unreadable_council_pdf_still_tries_ileon(monkeypatch):
+    path = "/es/actualidad/noticias/articulos/SiteAssets/radares.pdf"
+    post = leon.Post("post", date(2026, 9, 28), 2026, 10, f'<a href="{path}">PDF</a>')
+    leon.remember_posts([post])
+    fake_net(monkeypatch, pages(**{RSS_URL: "", "https://aytoleon.es" + path: b"not a PDF"}))
+    (schedule,), failed = leon.schedules(THURSDAY, 60)
+    assert failed and schedule.url == ARTICLE_28
 
 
 def test_ileon_week_of_28_september_crosses_into_october():

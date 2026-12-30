@@ -286,7 +286,9 @@ and publishes `feed.geojson`, `status.json`, the map in [`site/`](../site/) and
 |---|---|
 | `status` | `ok`: the source answered in this run. `stale`: this run failed; the feed holds its last good result. `missing`: never fetched here; it adds nothing |
 | `radars`, `stretches`, `reported` | what the source gave (or its last good result); `reported` counts the unconfirmed notes, which are not counted as radars |
-| `in_feed` | its features left in the feed after duplicates are dropped |
+| `in_feed` | its features left in the feed after duplicates are dropped, including dormant streets |
+| `active_in_feed` | how many of those features are active and valid today in mainland Spain. Stretches always count as active |
+| `last_valid_to` | the latest end date (`YYYY-MM-DD`) among those features, including dormant streets, or `null` if none have an end date |
 | `data_time` | when the data in use was fetched, UTC; `null` for a missing source |
 | `updated` | the date the source gives for its last update (for DGT, the file's own `<publicationTime>`, the `Last-Modified` only when it has none; for SCT, the `Last-Modified` the file in use came with, kept with the cached copy; Madrid and Salamanca catalogue dates); `null` when it gives none |
 | `error` | why this run's fetch failed |

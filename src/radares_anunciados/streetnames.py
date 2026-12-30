@@ -22,7 +22,7 @@ _TYPES = [
     (r"Cno\.?", "Camino"),
     (r"Ctra\.?", "Carretera"),
     (r"Gta\.?|Glta\.?", "Glorieta"),
-    (r"P[º°]\.?|Po\.|Pso\.?", "Paseo"),
+    (r"P\.?[º°]\.?|Po\.|Pso\.?", "Paseo"),
     (r"Pza\.?|Pl\.", "Plaza"),
     (r"Rda\.?", "Ronda"),
     (r"Trav\.?|Trva\.?", "Travesía"),

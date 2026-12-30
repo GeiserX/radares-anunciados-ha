@@ -5,9 +5,9 @@ before: a table of day, shift (mañana/tarde), a cell with the shift's five
 streets and a cell with their five speed limits, paired by position. We find
 the post through the news blog's RSS, which carries the full body but keeps only
 the last ~24 posts, so a post drops out within days: every post found is kept
-in the cache folder for the rest of its month. Some months the post holds a PDF
-instead of a table; then, and for any day no post covers, iLeón's weekly
-article is the fallback (its monthly sitemap, slug "radares-moviles-leon", one
+in the cache folder for the rest of its month. Some months the post links a
+PDF with one page per week and no speed limits. For days neither format covers,
+iLeón's weekly article is the fallback (slug "radares-moviles-leon", one
 paragraph per "street - NN km/h" under day and shift headings).
 
 Each street is valid on its own day only (the shift is ignored): one Radar per
@@ -19,7 +19,7 @@ still mapped at two places more than ``GAP_M`` apart, with no road number in
 common, is skipped as ambiguous. A place in brackets ("LE-20 (Navatejera)",
 "Prado Prior (Trobajo)") keeps the stretch near it instead; any other bracket
 ("INCIBE", "Prior. Peatonal") is a note and is dropped. The limit is the
-published one.
+published one when given.
 """
 
 from __future__ import annotations
@@ -35,6 +35,10 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from email.utils import parsedate_to_datetime
 from html import unescape
+from io import BytesIO
+
+from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 
 from .. import net
 from ..geo import connected, cover
@@ -203,6 +207,43 @@ def parse_council(body: str, year: int, month: int) -> list[Slot]:
         for text, limit in _pair(streets, limits):
             slots.append(Slot(when, text, limit))
     return slots
+
+
+def parse_pdf_page(text: str, year: int, month: int) -> list[Slot]:
+    """One council PDF page. Check every day in the printed date range.
+
+    Each day starts with its number and weekday, then five morning/afternoon
+    pairs. Reject the page if the columns or days shifted during extraction.
+    """
+    rows = (line.strip() for line in text.splitlines() if line.strip())
+    for line in rows:
+        header = re.fullmatch(r"SEMANA \d+\s+·\s+del (\d+) al (\d+) de (\w+) de (\d{4})", line)
+        if header:
+            break
+    else:
+        return []
+    if MONTHS.get(header[3]) != month or int(header[4]) != year:
+        return []
+    if not re.fullmatch(r"DÍA .*TURNO DE MAÑANA .*TURNO DE TARDE", next(rows, "")):
+        return []
+    weekdays = ("LUNES", "MARTES", "MIÉRCOLES", "JUEVES", "VIERNES", "SÁBADO", "DOMINGO")
+    slots = []
+    for number in range(int(header[1]), int(header[2]) + 1):
+        try:
+            day = date(year, month, number)
+        except ValueError:
+            return []
+        if next(rows, "") != str(number) or next(rows, "") != weekdays[day.weekday()]:
+            return []
+        for n in range(5):
+            row = next(rows, "")
+            if n == 0 and row == "FESTIVO":
+                row = next(rows, "")
+            streets = re.split(r"\s{2,}", row)
+            if len(streets) != 2:
+                return []
+            slots.extend(Slot(day, street, None) for street in streets)
+    return slots if next(rows, None) is None else []
 
 
 @dataclass(frozen=True)
@@ -490,6 +531,23 @@ def _get(url: str, max_age_s: int) -> str:
     return net.cached_get(url, headers=BROWSER, max_age_s=max_age_s).decode("utf-8", "replace")
 
 
+def _pdf_slots(post: Post, max_age_s: int) -> list[Slot]:
+    link = re.search(r'href="(/es/actualidad/noticias/articulos/SiteAssets/[^"]+\.pdf)"', post.body)
+    if not link:
+        return []
+    url = "https://aytoleon.es" + unescape(link[1])
+    data = net.cached_get(url, headers=BROWSER, max_age_s=max_age_s)
+    try:
+        reader = PdfReader(BytesIO(data))
+        return [
+            slot
+            for page in reader.pages
+            for slot in parse_pdf_page(page.extract_text(), post.year, post.month)
+        ]
+    except (PyPdfError, ValueError) as exc:
+        raise OSError(f"unreadable León schedule at {url}: {exc}") from exc
+
+
 def schedules(day: date, max_age_s: int) -> tuple[list[Schedule], list[OSError]]:
     """The council's posts for the months of this week, and iLeón's article for
     the days of this week no post covers. Downloads that failed come back too."""
@@ -506,9 +564,14 @@ def schedules(day: date, max_age_s: int) -> tuple[list[Schedule], list[OSError]]
         post = remembered_post(year, month)
         if post is None:
             continue
-        slots = parse_council(post.body, year, month)
+        try:
+            slots = parse_council(post.body, year, month) or _pdf_slots(post, max_age_s)
+        except OSError as exc:
+            log.warning("could not read the León PDF for %d-%02d: %s", year, month, exc)
+            failed.append(exc)
+            continue
         if not slots:
-            log.warning("León post for %d-%02d has no table (a PDF?): %s", year, month, post.url)
+            log.warning("no readable León schedule for %d-%02d: %s", year, month, post.url)
             continue
         found.append(Schedule(post.url, post.published, slots, COUNCIL_ATTRIBUTION))
         covered |= {s.day for s in slots}

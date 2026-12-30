@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -74,6 +74,8 @@ def test_status_says_which_sources_are_fresh_stale_or_missing(monkeypatch):
         "stretches": 1,
         "reported": 0,
         "in_feed": 3,
+        "active_in_feed": 3,
+        "last_valid_to": None,
         "data_time": None,
         "updated": "2026-09-17",
         "error": "",
@@ -95,6 +97,8 @@ def test_status_says_which_sources_are_fresh_stale_or_missing(monkeypatch):
         "stretches": 0,
         "reported": 0,
         "in_feed": 0,
+        "active_in_feed": 0,
+        "last_valid_to": None,
         "data_time": None,
         "updated": None,
         "error": "",
@@ -102,6 +106,40 @@ def test_status_says_which_sources_are_fresh_stale_or_missing(monkeypatch):
         "licence": "missing licence",
         "spanish_ip": True,
     }
+
+
+def test_murcia_coverage_at_spanish_midnight_without_a_new_list(monkeypatch):
+    sunday = date(2026, 12, 27)
+    monday = date(2026, 12, 28)
+    campaign = radar("murcia", valid_from=date(2026, 12, 21), valid_to=sunday)
+    answers = iter([SourceResult([campaign]), SourceResult()])
+    monkeypatch.setattr(sources, "REGISTRY", {"murcia": fake("murcia", answers)})
+
+    midnight = datetime(2026, 12, 27, 23, tzinfo=UTC).timestamp()
+    before = cli.status(cli.collect(sunday), midnight - 1)["sources"][0]
+    assert (before["in_feed"], before["active_in_feed"], before["last_valid_to"]) == (
+        1,
+        1,
+        "2026-12-27",
+    )
+    after = cli.status(cli.collect(monday), midnight)["sources"][0]
+    assert (after["status"], after["radars"], after["in_feed"]) == ("ok", 0, 1)
+    assert (after["active_in_feed"], after["last_valid_to"]) == (0, "2026-12-27")
+
+
+def test_status_checks_flags_and_dates_on_the_published_features(monkeypatch):
+    day = date(2026, 12, 28)
+    monkeypatch.setattr(sources, "REGISTRY", {"m": fake("m", iter([SourceResult()]))})
+    found = cli.collect(day)
+    found.radars = [
+        radar("m", 1, valid_from=day, valid_to=day),
+        radar("m", 2, valid_from=date(2026, 12, 29), valid_to=date(2027, 1, 3)),
+        radar("m", 3, active=False, valid_to=day),
+        radar("m", 4, valid_to=date(2026, 12, 27)),
+    ]
+    now = datetime(2026, 12, 28, tzinfo=UTC).timestamp()
+    row = cli.status(found, now)["sources"][0]
+    assert (row["in_feed"], row["active_in_feed"], row["last_valid_to"]) == (4, 1, "2027-01-03")
 
 
 def announced_this_week(source):
