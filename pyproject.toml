@@ -6,6 +6,7 @@ readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.12"
 dependencies = [
+    "pypdf>=7.4.2",  # León's monthly schedule when the council attaches a text PDF
     "tzdata>=2025.2",  # Europe/Madrid for zoneinfo: the slim base image has no zone files
     "websockets>=13",
 ]
