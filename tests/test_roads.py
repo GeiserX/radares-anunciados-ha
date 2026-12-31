@@ -553,3 +553,12 @@ def test_an_official_direction_beyond_a_wide_median_publishes_nothing():
     near = compute(official_south(), dual_a2(-40).net)
     (only,) = json.loads(near.roads["text"])["features"]["p"]["approaches"]
     assert only["bearing"] == 180 and near.features["p"]["bearing"] == 180
+
+
+def test_gap_fill_connects_same_segment_endpoints_without_backtracking():
+    """Two ends on one long segment (1 km apart) must not bounce through an outer
+    node to manufacture distance and falsely pass a 3 km published range."""
+    b = Builder()
+    b.way([(0, -1000), (0, 2000)], ref="N-332", step=3000)
+    line = build._route(b.net, xy(0, 0), xy(0, 1000), frozenset({"N-332"}), km=3.0)
+    assert line is None

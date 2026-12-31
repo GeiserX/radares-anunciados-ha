@@ -321,17 +321,24 @@ def _gap_fill(
             edges.setdefault(ids[k], []).append((metres, ids[k + 1], w in mine))
             edges.setdefault(ids[k + 1], []).append((metres, ids[k], w in mine))
     first, last = -1, -2  # the published ends, joined to both nodes of their segment
+    snaps: dict[int, Snap] = {}
     for node, p in ((first, start), (last, end)):
         near = net.ways_near(p, SNAP_M)
         at = nearest_on(net, p, mine.intersection(near), SNAP_M) or nearest_on(net, p, near, SNAP_M)
         if at is None:
             return None
+        snaps[node] = at
         where[node] = p
         ids, pts = net.way_nodes(at.way), net.way_points(at.way)
         for k in (at.seg, at.seg + 1):
             metres = distance_m(p, pts[k])
             edges.setdefault(node, []).append((metres, ids[k], at.way in mine))
             edges.setdefault(ids[k], []).append((metres, node, at.way in mine))
+    if (snaps[first].way, snaps[first].seg) == (snaps[last].way, snaps[last].seg):
+        metres = distance_m(start, end)
+        is_own = snaps[first].way in mine
+        edges.setdefault(first, []).append((metres, last, is_own))
+        edges.setdefault(last, []).append((metres, first, is_own))
     # No line that passes costs more: its other roads are at most the share not its own.
     limit = longest * (GAP_OWN_SHARE + GAP_COST * (1 - GAP_OWN_SHARE))
     cost, back = {first: 0.0}, {}
