@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- More stretches in `roads.json` have their road: those in the Canary Islands (a second OpenStreetMap
+  extract), those on a road that was renumbered (`old_ref`), the radial roads under either spelling
+  (`N-VI`, `N-6`), and those whose road loses its number for a while, when the filled line fits the
+  published km within 5 % and at least half of it is the road itself. `status.json` gains `bboxes`.
+- The circles of an announced street in Murcia, León and Donostia carry the same `street` id in the feed,
+  and the first one the road they cover (`lines`), so a map can draw the street instead of circles. The
+  web map does. No circle and no Home Assistant zone changes.
 - A street of a police list is no longer drawn in the districts next to its own. "Calle Mayor (Los
   Dolores)" in Murcia had circles in Puente Tocinos and Barrio del Progreso too, because every street
   of the name within 1.5 km more than the nearest was kept. Now ways more than 250 m apart count as

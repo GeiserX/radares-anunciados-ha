@@ -16,13 +16,14 @@ from __future__ import annotations
 import logging
 import math
 from array import array
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 Point = tuple[float, float]  # (lat, lon)
+Box = tuple[float, float, float, float]  # (min lon, min lat, max lon, max lat)
 
 # The classes a car may drive on, in order; a "_link" shares its road's class.
 HIGHWAYS = (
@@ -54,8 +55,16 @@ def class_name(code: int) -> str:
 
 def refs_of(tags) -> frozenset[str]:
     """The road numbers of a way, upper-cased: ``ref=A-7;E-15`` -> {A-7, E-15}."""
-    raw = tags.get("ref") or ""
-    found = frozenset(r.strip().upper() for r in raw.split(";") if r.strip())
+    return _split_refs(tags.get("ref"))
+
+
+def old_refs_of(tags) -> frozenset[str]:
+    """The road numbers a way had before it was renumbered, from ``old_ref``."""
+    return _split_refs(tags.get("old_ref"))
+
+
+def _split_refs(raw: str | None) -> frozenset[str]:
+    found = frozenset(r.strip().upper() for r in (raw or "").split(";") if r.strip())
     return found or _NO_REFS
 
 
@@ -113,28 +122,41 @@ def cells_in_box(south: float, west: float, north: float, east: float):
 
 
 class Network:
-    """Drivable ways: vertices of way ``w`` are ``start[w]`` to ``start[w + 1] - 1``."""
+    """Drivable ways: vertices of way ``w`` are ``start[w]`` to ``start[w + 1] - 1``.
 
-    def __init__(self, bbox: tuple[float, float, float, float] | None = None):
+    ``old_refs`` is kept apart from ``refs``: only the search for a stretch's road
+    reads it, so a former number never moves a radar or a km anchor."""
+
+    def __init__(self, bboxes: Iterable[Box] = ()):
         self.coords = array("d")  # lat, lon, lat, lon...
         self.nodes = array("q")  # OSM node id per vertex
         self.start = array("q", [0])
         self.refs: list[frozenset[str]] = []
+        self.old_refs: list[frozenset[str]] = []
         self.highway = array("b")
         self.oneway = array("b")
         self.boxes = array("d")  # south, west, north, east per way
         self.grid: dict[tuple[int, int], array] = {}
         self.milestones: list[tuple[int, float, float, float]] = []  # (node, lat, lon, km)
-        self.bbox = bbox  # (min lon, min lat, max lon, max lat) of the extract, when it says
+        # One box per extract, never one box around them all: between Spain and the
+        # Canary Islands lie Morocco and the sea. Empty: the extents are not known.
+        self.bboxes: list[Box] = list(bboxes)
         self.osm_date: str | None = None
         self._by_ref: dict[str, list[int]] | None = None
+        self._by_old_ref: dict[str, list[int]] | None = None
         self._interned: dict[frozenset[str], frozenset[str]] = {}
 
     def __len__(self) -> int:
         return len(self.refs)
 
     def add_way(
-        self, nodes: list[int], points: list[Point], code: int, refs: frozenset[str], oneway: int
+        self,
+        nodes: list[int],
+        points: list[Point],
+        code: int,
+        refs: frozenset[str],
+        oneway: int,
+        old_refs: frozenset[str] = _NO_REFS,
     ) -> int:
         w = len(self.refs)
         for node, (lat, lon) in zip(nodes, points, strict=True):
@@ -143,6 +165,7 @@ class Network:
             self.coords.append(lon)
         self.start.append(len(self.nodes))
         self.refs.append(self._interned.setdefault(refs, refs))
+        self.old_refs.append(self._interned.setdefault(old_refs, old_refs))
         self.highway.append(code)
         self.oneway.append(oneway)
         lats = [p[0] for p in points]
@@ -154,7 +177,7 @@ class Network:
             if bucket is None:
                 bucket = self.grid[c] = array("i")
             bucket.append(w)
-        self._by_ref = None
+        self._by_ref = self._by_old_ref = None
         return w
 
     def way_points(self, w: int) -> list[Point]:
@@ -188,31 +211,44 @@ class Network:
 
     def ways_of_ref(self, ref: str) -> list[int]:
         if self._by_ref is None:
-            by_ref: dict[str, list[int]] = {}
-            for w, refs in enumerate(self.refs):
-                for r in refs:
-                    by_ref.setdefault(r, []).append(w)
-            self._by_ref = by_ref
+            self._by_ref = _index(self.refs)
         return self._by_ref.get(ref.upper(), [])
 
-    def ref_ways_in_box(self, refs: Iterable[str], south, west, north, east) -> list[int]:
+    def ways_of_old_ref(self, ref: str) -> list[int]:
+        if self._by_old_ref is None:
+            self._by_old_ref = _index(self.old_refs)
+        return self._by_old_ref.get(ref.upper(), [])
+
+    def ref_ways_in_box(
+        self, refs: Iterable[str], south, west, north, east, old: bool = False
+    ) -> list[int]:
+        """The ways numbered one of ``refs`` that touch the box; with ``old``, also
+        those that had the number before."""
         out = set()
         for ref in refs:
-            for w in self.ways_of_ref(ref):
+            for w in self.ways_of_ref(ref) + (self.ways_of_old_ref(ref) if old else []):
                 s, wst, n, e = self.boxes[4 * w : 4 * w + 4]
                 if s <= north and n >= south and wst <= east and e >= west:
                     out.add(w)
         return sorted(out)
 
     def in_bbox(self, p: Point) -> bool:
-        """Is ``p`` inside the extract's header box (True when the file gives none)?"""
-        if self.bbox is None:
-            return True
-        min_lon, min_lat, max_lon, max_lat = self.bbox
-        return min_lat <= p[0] <= max_lat and min_lon <= p[1] <= max_lon
+        """Is ``p`` inside the header box of any extract (True when none is known)?"""
+        return not self.bboxes or any(
+            min_lat <= p[0] <= max_lat and min_lon <= p[1] <= max_lon
+            for min_lon, min_lat, max_lon, max_lat in self.bboxes
+        )
 
 
-def header(path: str | Path) -> tuple[tuple[float, float, float, float] | None, str | None]:
+def _index(refs_of_way: list[frozenset[str]]) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    for w, refs in enumerate(refs_of_way):
+        for r in refs:
+            out.setdefault(r, []).append(w)
+    return out
+
+
+def header(path: str | Path) -> tuple[Box | None, str]:
     """The header box (min lon, min lat, max lon, max lat) and the day of the data."""
     import osmium
 
@@ -237,17 +273,30 @@ def header(path: str | Path) -> tuple[tuple[float, float, float, float] | None, 
     return bbox, day
 
 
-def load(path: str | Path, keep_cells: set[tuple[int, int]] | None = None) -> Network:
-    """The drivable ways and milestones of the extract at ``path``.
+def load(
+    paths: str | Path | Sequence[str | Path], keep_cells: set[tuple[int, int]] | None = None
+) -> Network:
+    """The drivable ways and milestones of the extracts at ``paths``, in one network
+    whose date is the oldest extract's.
 
     With ``keep_cells``, a way without a road ref is kept only when its bounding
-    box touches one of those cells; a way with a ref is always kept, because the
-    km anchors of a radar can lie 25 km along its road."""
+    box touches one of those cells; a way with a ref, or a former one, is always
+    kept, because the km anchors of a radar can lie 25 km along its road."""
+    paths = [paths] if isinstance(paths, str | Path) else list(paths)
+    heads = [header(path) for path in paths]
+    boxes = [box for box, _ in heads if box is not None]
+    # One extract that does not say its extent leaves the whole extent unknown.
+    net = Network(boxes if len(boxes) == len(heads) else ())
+    net.osm_date = min(day for _, day in heads)
+    for path in paths:
+        _read(net, path, keep_cells)
+    return net
+
+
+def _read(net: Network, path: str | Path, keep_cells: set[tuple[int, int]] | None) -> None:
     import osmium
 
-    bbox, day = header(path)
-    net = Network(bbox)
-    net.osm_date = day
+    ways, vertices, milestones = len(net), len(net.nodes), len(net.milestones)
     wanted = [("highway", name) for name in _CODE] + [("highway", "milestone")]
     processor = (
         osmium.FileProcessor(str(path), osmium.osm.NODE | osmium.osm.WAY)
@@ -277,21 +326,20 @@ def load(path: str | Path, keep_cells: set[tuple[int, int]] | None = None) -> Ne
         if len(points) < 2:
             continue
         code, refs, oneway = attrs
-        if keep_cells is not None and not refs:
+        old_refs = old_refs_of(obj.tags)
+        if keep_cells is not None and not refs and not old_refs:
             lats = [p[0] for p in points]
             lons = [p[1] for p in points]
             box = (min(lats), min(lons), max(lats), max(lons))
             if not any(c in keep_cells for c in cells_in_box(*box)):
                 continue
-        net.add_way(ids, points, code, refs, oneway)
+        net.add_way(ids, points, code, refs, oneway, old_refs)
     if broken:
         log.warning("%d ways with a node missing from the extract; skipped", broken)
     log.info(
-        "roads: %d ways, %d vertices, %d milestones from %s (data of %s)",
-        len(net),
-        len(net.nodes),
-        len(net.milestones),
+        "roads: %d ways, %d vertices, %d milestones from %s",
+        len(net) - ways,
+        len(net.nodes) - vertices,
+        len(net.milestones) - milestones,
         path,
-        net.osm_date,
     )
-    return net

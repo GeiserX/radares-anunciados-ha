@@ -46,11 +46,13 @@ from ..model import Radar, SourceResult
 from ..streetnames import expand, same_words, split
 from ..streets import (
     Announced,
+    Placed,
     WeeklyList,
     fold,
     loose_key,
     place,
     place_words,
+    road_lines,
     similarity,
 )
 from .base import PUBLIC_SECTOR_REUSE, Context, Source
@@ -506,16 +508,21 @@ class StreetMap:
 
     def centres(self, found: Found, radius_m: float) -> list[tuple[float, float]]:
         """Circles along the found ways (near the bracketed place, if any)."""
+        return self.placed(found, radius_m).centres
+
+    def placed(self, found: Found, radius_m: float) -> Placed:
+        """The found ways as circles and as lines (near the bracketed place, if any)."""
         if found.item.place is None:
             # ``find`` checked real geometry connectivity (``_groups``, ``ONE_STREET``)
             lines = [[(g["lat"], g["lon"]) for g in w["geometry"]] for w in found.ways]
-            return cover(lines, radius_m)
+            centres = cover(lines, radius_m)
+            return Placed(centres, None, radius_m, found.method, road_lines(lines))
         name = found.item.street
         elements = list(self.places) + [
             {**w, "tags": {**w.get("tags", {}), "name": name}} for w in found.ways
         ]
         payload = json.dumps({"elements": elements}).encode()
-        return place([found.item], payload, radius_m)[found.item].centres
+        return place([found.item], payload, radius_m)[found.item]
 
 
 # ---- fetching -------------------------------------------------------------
@@ -636,7 +643,7 @@ def to_radars(
                 best[key] = (f, slot.maxspeed, schedule)
 
     status = WeeklyList("leon", week[0])
-    circles: dict[tuple[Announced, float], list[tuple[float, float]]] = {}
+    on_map: dict[tuple[Announced, float], Placed] = {}
     radars: list[Radar] = []
     for (day, street), (f, limit, schedule) in sorted(
         best.items(), key=lambda kv: (kv[0][0], kv[0][1].label())
@@ -647,12 +654,10 @@ def to_radars(
             if schedule.published and (status.published or date.min) < schedule.published:
                 status.published = schedule.published
         radius = radius_m(limit)
-        centres: list[tuple[float, float]] = []
-        if f.ways:
-            if (street, radius) not in circles:
-                circles[street, radius] = street_map.centres(f, radius)
-            centres = circles[street, radius]
-        if not centres:
+        if f.ways and (street, radius) not in on_map:
+            on_map[street, radius] = street_map.placed(f, radius)
+        placed = on_map.get((street, radius)) if f.ways else None
+        if placed is None or not placed.centres:
             if day in week and street not in status.skipped:
                 why = f.reason or f"not near {street.place}"
                 log.warning("León: could not place %s (%s); skipped", street.label(), why)
@@ -661,10 +666,11 @@ def to_radars(
         if day in week:
             status.placed[street.label()] = f.method
         slug = re.sub(r"[^a-z0-9]+", "-", fold(street.label())).strip("-")
-        for n, (lat, lon) in enumerate(centres):
+        street_id = f"leon-{day.isoformat()}-{slug}"
+        for n, (lat, lon) in enumerate(placed.centres):
             radars.append(
                 Radar(
-                    id=f"leon-{day.isoformat()}-{slug}-{n}",
+                    id=f"{street_id}-{n}",
                     source="leon",
                     kind="mobile_announced",
                     name=f"Radar anunciado {street.label()}",
@@ -677,6 +683,8 @@ def to_radars(
                     attribution=geometry_credit(schedule.attribution, f.method),
                     maxspeed=limit,
                     province=PROVINCE,
+                    street=street_id,
+                    lines=placed.lines,
                 )
             )
     return radars, status

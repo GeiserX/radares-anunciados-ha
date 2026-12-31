@@ -25,8 +25,8 @@ def xy(x_m: float, y_m: float) -> tuple[float, float]:
 
 
 class Builder:
-    def __init__(self, bbox=None):
-        self.net = Network(bbox)
+    def __init__(self, bboxes=()):
+        self.net = Network(bboxes)
         self.next_id = 1
         self.at: dict[tuple[float, float], int] = {}
 
@@ -36,16 +36,16 @@ class Builder:
             self.next_id += 1
         return self.at[(x, y)]
 
-    def way(self, pts, code=PRIMARY, ref="", oneway=0, step=None):
+    def way(self, pts, code=PRIMARY, ref="", oneway=0, step=None, old_ref=""):
         if step:  # vertices every ``step`` metres along each straight piece
             dense = [pts[0]]
             for (ax, ay), (bx, by) in zip(pts, pts[1:], strict=False):
                 n = max(1, round(math.hypot(bx - ax, by - ay) / step))
                 dense += [(ax + (bx - ax) * i / n, ay + (by - ay) * i / n) for i in range(1, n + 1)]
             pts = dense
-        refs = frozenset(r for r in ref.upper().split(";") if r)
+        refs, old = (frozenset(r for r in t.upper().split(";") if r) for t in (ref, old_ref))
         return self.net.add_way(
-            [self.node(x, y) for x, y in pts], [xy(x, y) for x, y in pts], code, refs, oneway
+            [self.node(x, y) for x, y in pts], [xy(x, y) for x, y in pts], code, refs, oneway, old
         )
 
 
@@ -186,6 +186,140 @@ def test_a_stretch_without_a_road_number_must_stay_on_its_class():
     detour = Builder()
     detour.way([(0, 0), (1500, 0), (1500, 1000), (0, 1000)], step=100)
     assert build._route(detour.net, xy(0, 0), xy(0, 1000), frozenset(), None) is None
+
+
+def followed(b, ref, km, end=(0, 1000)):
+    return build._route(b.net, xy(0, 0), xy(*end), frozenset({ref}), km)
+
+
+def test_a_renumbered_road_is_found_by_its_former_number():
+    b = Builder()
+    b.way([(0, -500), (0, 1500)], ref="MU-9", old_ref="N-301a", step=100)
+    line = followed(b, "N-301A", 1.0)
+    assert line is not None and abs(length_m(line) - 1000) < 1
+    assert followed(b, "N-301A", 1.25) is None  # the km still have to fit
+    without = Builder()
+    without.way([(0, -500), (0, 1500)], ref="MU-9", step=100)
+    assert followed(without, "N-301A", 1.0) is None
+
+
+def test_the_number_a_road_has_today_wins_over_a_former_one():
+    b = Builder()
+    b.way([(0, 0), (0, 1000)], ref="MU-9", old_ref="N-1", step=100)  # the straight old road
+    b.way([(0, 0), (200, 500), (0, 1000)], ref="N-1", step=100)
+    line = followed(b, "N-1", 1.0)
+    assert max(p[1] for p in line) > xy(190, 0)[1]
+
+
+def test_a_former_number_never_moves_a_radar():
+    """Snapping, anchors and the walk read ``refs`` alone: the N-1 way 30 m off is taken
+    for its number, a way that only used to be the N-1 is not."""
+    p, n1 = xy(0, 0), frozenset({"N-1"})
+    b = Builder()
+    near = b.way([(-500, 5), (500, 5)])
+    was = b.way([(-500, 30), (500, 30)], ref="MU-9", old_ref="N-1")
+    assert snap(b.net, p, n1).way == near
+    assert b.net.refs[was] == {"MU-9"} and b.net.old_refs[was] == n1
+    assert b.net.ways_of_ref("N-1") == [] and b.net.ways_of_old_ref("n-1") == [was]
+    box = (*xy(-900, -900), *xy(900, 900))
+    assert b.net.ref_ways_in_box(n1, *box) == []
+    assert b.net.ref_ways_in_box(n1, *box, old=True) == [was]
+    named = b.way([(-500, 30), (500, 30)], ref="N-1")  # positive control
+    assert snap(b.net, p, n1).way == named
+
+
+def test_a_point_radar_gets_the_same_answer_with_and_without_old_refs():
+    def network(old_ref):
+        b = Builder()
+        b.way([(0, -3000), (0, 6000)], ref="A-2", step=200)
+        b.way([(30, -3000), (30, 6000)], ref="C-1", old_ref=old_ref, step=200)
+        return b.net
+
+    feats = [
+        point("p", 16, 2000, source="dgt", road_ref="N-2", km=12.0, km_direction="positive"),
+        point("q", 16, 5000, source="dgt", road_ref="N-2", km=15.0, km_direction="positive"),
+    ]
+    plain, former = compute(feats, network("")), compute(feats, network("N-2"))
+    assert former.roads["text"] == plain.roads["text"] and former.features == plain.features
+
+
+@pytest.mark.parametrize("asked, mapped", [("N-VI", "N-6"), ("N-6", "N-VI"), ("N-IIA", "N-2A")])
+@pytest.mark.parametrize("key", ["ref", "old_ref"])
+def test_a_radial_road_is_found_under_its_other_spelling(asked, mapped, key):
+    b = Builder()
+    b.way([(0, -500), (0, 1500)], step=100, **{key: mapped})
+    assert followed(b, asked, 1.0) is not None
+
+
+def test_only_the_six_radial_roads_have_another_spelling():
+    assert build._with_aliases(frozenset({"N-IV", "A-7"})) == {"N-IV", "N-4", "A-7"}
+    for ref in ("N-VII", "N-7", "N-340", "N-11", "A-6", "TE-V-8011"):
+        assert build._with_aliases(frozenset({ref})) == {ref}
+
+
+def test_a_stretch_on_a_former_number_still_gets_its_gates():
+    b = Builder()
+    b.way([(0, -3000), (0, 6000)], ref="A-9", old_ref="N-VI", oneway=1, step=200)
+    b.way([(-20, 6000), (-20, -3000)], ref="A-9", old_ref="N-VI", oneway=1, step=200)
+    s = stretch("s", (0, 0), (0, 3000), road="N-6", km_from=10.0, km_to=13.0)
+    gates = json.loads(compute([s], b.net).roads["text"])["features"]["s"]["gates"]
+    assert [g["bearing"] for g in gates["start"] + gates["end"]] == [0, 180]
+
+
+# --- a stretch whose road loses its number for a while ----------------------------------------
+
+
+def through_town(town_m):
+    """4 km of road north: the N-332, ``town_m`` of streets with no number in the middle
+    (too long a gap for ``route`` to jump), and the N-332 again."""
+    b = Builder()
+    a, z = 2000 - town_m // 2, 2000 + town_m // 2
+    b.way([(0, 0), (0, a)], ref="N-332", step=100)
+    b.way([(0, a), (0, z)], code=RESIDENTIAL, step=100)
+    b.way([(0, z), (0, 4000)], ref="N-332", step=100)
+    return b
+
+
+def test_a_gap_in_the_number_is_crossed_on_real_roads():
+    b = Builder()
+    b.way([(0, 0), (0, 3000)], ref="N-332", step=100)
+    b.way([(0, 3000), (300, 3800), (0, 4600)], code=RESIDENTIAL, step=100)  # 1,709 m of town
+    b.way([(0, 4600), (0, 8000)], ref="N-332", step=100)
+    line = followed(b, "N-332", 8.1, end=(0, 8000))
+    assert line[0] == xy(0, 0) and line[-1] == xy(0, 8000)
+    assert abs(length_m(line) - 8109) < 5
+    assert max(p[1] for p in line) > xy(290, 0)[1]  # along the streets, not over the gap
+
+
+@pytest.mark.parametrize(
+    "km, accepted", [(4.0, True), (3.82, True), (4.2, True), (3.78, False), (4.24, False)]
+)
+def test_a_filled_gap_must_fit_the_km_within_5_percent(km, accepted):
+    b = through_town(1000)
+    assert (followed(b, "N-332", km, end=(0, 4000)) is not None) == accepted
+
+
+@pytest.mark.parametrize("town_m, accepted", [(1800, True), (2200, False)])
+def test_at_least_half_of_a_filled_line_is_the_road_itself(town_m, accepted):
+    b = through_town(town_m)
+    assert (followed(b, "N-332", 4.0, end=(0, 4000)) is not None) == accepted
+
+
+def test_the_former_number_counts_as_the_road_itself():
+    def road(old_ref):
+        b = Builder()
+        b.way([(0, 0), (0, 1000)], ref="N-332", step=100)
+        b.way([(0, 1000), (0, 4400)], code=RESIDENTIAL, step=100)
+        b.way([(0, 4400), (0, 8000)], ref="MU-9", old_ref=old_ref, step=100)
+        return b
+
+    assert followed(road("N-332"), "N-332", 8.0, end=(0, 8000)) is not None
+    assert followed(road(""), "N-332", 8.0, end=(0, 8000)) is None  # an eighth of it
+
+
+def test_a_gap_is_never_filled_without_published_km():
+    b = through_town(1000)
+    assert followed(b, "N-332", None, end=(0, 4000)) is None
 
 
 def test_the_line_never_starts_by_driving_backwards():
@@ -342,7 +476,7 @@ def test_the_coverage_gates_fail_when_too_little_is_followed():
 def test_coverage_counts_only_what_lies_inside_the_extract():
     """A clip of one province must not fail because the rest of Spain has no roads in it."""
     box = (xy(-1000, -4000)[1], xy(-1000, -4000)[0], xy(1000, 7000)[1], xy(1000, 7000)[0])
-    b = Builder(bbox=box)
+    b = Builder([box])
     b.way([(0, -3000), (0, 6000)], ref="N-1", step=200)
     inside = [point(f"in{i}", 0, 500 * i, source="osm") for i in range(10)]
     far = [point(f"far{i}", 50_000, 1000 * i, source="osm") for i in range(100)]
@@ -351,9 +485,21 @@ def test_coverage_counts_only_what_lies_inside_the_extract():
     assert result.block["points_with_approaches"] == 10
     assert result.block["bbox"] == list(box)
     # positive control: with no box, the same feed fails the gate
-    b.net.bbox = None
+    b.net.bboxes = []
     with pytest.raises(build.RoadsError, match="10 of 110"):
         compute(inside + far, b.net)
+
+
+def test_two_extracts_are_two_boxes_and_the_sea_between_is_in_neither():
+    spain = (-9.779014, 35.154153, 5.098525, 44.14855)
+    canaries = (-18.92352, 26.361175, -12.478753, 30.256481)
+    net = Network([spain, canaries])
+    assert net.in_bbox((38.0, -1.1)) and net.in_bbox((28.46, -16.25))  # Murcia, Tenerife
+    assert not net.in_bbox((33.57, -7.59))  # Casablanca, inside one box around both
+    assert not net.in_bbox((33.0, -12.0)) and not net.in_bbox((28.46, -1.1))
+    assert Network().in_bbox((33.57, -7.59))  # no extract says its extent
+    block = compute([], net).block
+    assert block["bbox"] == list(spain) and block["bboxes"] == [list(spain), list(canaries)]
 
 
 def test_enrich_adds_properties_at_the_end_and_credits_osm_once():

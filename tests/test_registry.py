@@ -206,6 +206,8 @@ def test_the_last_good_result_round_trips_every_field():
         "a", "murcia", "mobile_announced", "Radar anunciado X", 37.1, -1.1, 478,
         valid_from=date(2026, 9, 28), valid_to=date(2026, 10, 4), url="u", attribution="at",
         maxspeed=40, direction="N", province="30", active=False,
+        street="murcia-2026-09-28-x",
+        lines=(((37.1, -1.1), (37.2, -1.1)), ((37.3, -1.1), (37.4, -1.2))),
     )  # fmt: skip
     stretch = Stretch(
         "s", "dgt", "Tramo", "A-7", (37.0, -1.0), (37.1, -1.1), ((37.0, -1.0), (37.1, -1.1)),
@@ -216,6 +218,18 @@ def test_the_last_good_result_round_trips_every_field():
     store.save_result("x", "fp", result, now=1.0)
     assert store.load_result("x", "fp") == (result, 1.0)
     assert store.load_result("x", "other settings") is None
+
+
+def test_a_history_saved_before_streets_had_lines_still_loads():
+    street = announced(MONDAY)
+    store.save_announced(street)
+    path = store._announced_path()
+    data = json.loads(path.read_text("utf-8"))
+    for r in data["radars"]:
+        del r["street"], r["lines"]
+    path.write_text(json.dumps(data), "utf-8")
+    assert store.load_announced() == street
+    assert all(r.street is None and r.lines is None for r in store.load_announced())
 
 
 def test_collect_keeps_a_failed_sources_radars_and_reports_it(monkeypatch):

@@ -217,10 +217,11 @@ def to_radars(
             methods[item.label()] = placed.method
         label = f"Radar anunciado {item.label()}"
         slug = re.sub(r"[^a-z0-9]+", "-", f"{item.street} {item.place or ''}".lower()).strip("-")
+        street = f"murcia-{start.isoformat()}-{slug}"
         for n, (lat, lon) in enumerate(centres):
             radars.append(
                 Radar(
-                    id=f"murcia-{start.isoformat()}-{slug}-{n}",
+                    id=f"{street}-{n}",
                     source="murcia",
                     kind="mobile_announced",
                     name=label,
@@ -233,6 +234,8 @@ def to_radars(
                     attribution=geometry_credit(credit(url), placed.method),
                     maxspeed=placed.maxspeed,
                     province=PROVINCE,
+                    street=street,
+                    lines=placed.lines,
                 )
             )
     return radars

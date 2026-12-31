@@ -16,7 +16,7 @@ container, not from this file. This page is the contract: what each feature hold
 ## Geometry
 
 - A radar is a `Point`, `[lon, lat]` as the source publishes it (converted to WGS84 where the source uses
-  UTM). A Point is never turned into a line.
+  UTM). A Point is never turned into a line; an announced street's road is a property (`lines` below).
 - A stretch (`kind` `stretch`) is a `LineString`. In the published feed nearly every one has two vertices,
   the two published ends, joined by a straight line (on 2026-10-23 only two Salamanca sections had more).
   A Home Assistant build with stretch zones on follows DGT mobile-radar stretches along the road and
@@ -73,6 +73,22 @@ Written only when the source gives them; the key is absent otherwise, never null
 `referencePointDistance` / 1000, `directionRelative`); `navarra` from its own code (`C` creciente is
 `positive`, `D` decreciente is `negative`); `sct` gives no direction. DGT section ends get none of the
 three: the file's two ends of one section sometimes disagree, so a section stays undirected.
+
+### The road of an announced street (Points, optional)
+
+A street of a police list (`murcia`, `leon`, `donostia_movil`) is several circles, each its own Point.
+Two properties join them. Both are absent on every other feature.
+
+| Property | Type | Meaning |
+|---|---|---|
+| `street` | string | the same id on every circle of one street and period, `"murcia-2026-12-21-ronda-sur-santiago-el-mayor"` |
+| `lines` | array of strings | the road the circles cover, one encoded polyline per piece, in the format of [roads.json](roads.md#polylines), simplified to 5 m |
+
+`lines` is written once per street, on its first circle in the file. That is not always circle `-0`, which
+can be dropped as a duplicate: look for `lines` on any circle with the same `street`. A piece has no
+direction, and the two carriageways of an avenue are two pieces. A street placed as a single point has
+`street` and no `lines`. The Points and their `radius_m` are the same with or without them, so a consumer
+that ignores both properties keeps working.
 
 ### Derived direction and road geometry
 

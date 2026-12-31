@@ -47,7 +47,8 @@ def radar_from_json(d: dict) -> Radar:
     known = {f.name for f in fields(Radar)}
     d = {k: v for k, v in d.items() if k in known}
     dates = {k: _date(d.get(k)) for k in ("valid_from", "valid_to", "reported")}
-    return Radar(**{**d, **dates})
+    lines = tuple(tuple(tuple(p) for p in part) for part in d.get("lines") or ()) or None
+    return Radar(**{**d, **dates, "lines": lines})
 
 
 def stretch_to_json(s: Stretch) -> dict:

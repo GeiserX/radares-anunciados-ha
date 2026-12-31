@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from conftest import assert_streets_have_roads
 
 from radares_anunciados import feed, net, sources
 from radares_anunciados.geo import distance_m
@@ -346,6 +347,16 @@ def test_each_street_is_valid_on_its_own_day_with_the_published_limit(street_map
     assert len({r.id for r in radars}) == len(radars)
     navatejera = [r for r in radars if r.name == "Radar anunciado LE-20 (Navatejera)"]
     assert navatejera and {r.maxspeed for r in navatejera} == {70}
+
+
+def test_every_street_carries_the_road_its_circles_cover(street_map):
+    schedule = leon.Schedule("u", date(2026, 9, 28), october(), leon.COUNCIL_ATTRIBUTION)
+    radars, _ = leon.to_radars([schedule], street_map, Radius().street_m, leon.week_of(THURSDAY))
+    streets = assert_streets_have_roads(radars)
+    assert "leon-2026-10-01-paseo-de-salamanca" in streets
+    # a road announced at a place carries only its stretch there
+    (navatejera, *_) = [r for r in radars if r.name == "Radar anunciado LE-20 (Navatejera)"]
+    assert all(distance_m(p, NAVATEJERA) < 3000 for part in navatejera.lines for p in part)
 
 
 def test_a_street_twice_on_one_day_takes_the_higher_limit(street_map):

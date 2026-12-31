@@ -1,10 +1,13 @@
 """feed.geojson is written without whitespace and keeps every geometry exactly."""
 
 import json
+from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 from radares_anunciados import feed
 from radares_anunciados.model import Radar, Stretch
+from radares_anunciados.roads.polyline import decode
 from radares_anunciados.sources import dgt
 
 FIX = Path(__file__).parent / "fixtures"
@@ -69,3 +72,65 @@ def test_a_followed_line_keeps_its_vertices():
     )  # fmt: skip
     (feature,) = json.loads(feed.to_geojson([], [s]))["features"]
     assert feature["geometry"]["coordinates"] == [[2.0, 1.0], [2.15, 1.1], [2.2, 1.2]]
+
+
+# --- the road of an announced street ------------------------------------------------
+
+ROAD = (((38.0, -1.1), (38.005, -1.101), (38.02, -1.1)), ((38.0, -1.1002), (38.02, -1.1002)))
+DAY = date(2026, 12, 22)
+
+
+def street(slug="calle-mayor", n=3, lines=ROAD, lat=38.0, **kw):
+    sid = f"murcia-2026-12-21-{slug}"
+    return [
+        Radar(
+            id=f"{sid}-{i}", source="murcia", kind="mobile_announced",
+            name=f"Radar anunciado {slug}",
+            lat=lat + i / 100, lon=-1.1, radius_m=478, valid_from=date(2026, 12, 21),
+            valid_to=date(2026, 12, 27), street=sid, lines=lines, **kw,
+        )
+        for i in range(n)
+    ]  # fmt: skip
+
+
+def written(radars) -> dict:
+    return {f["id"]: f for f in json.loads(feed.to_geojson(radars))["features"]}
+
+
+def test_every_circle_names_its_street_and_one_carries_the_road():
+    found = written(feed.merge(street() + street("ronda-sur", lat=37.9), DAY))
+    assert len(found) == 6
+    for slug in ("calle-mayor", "ronda-sur"):
+        sid = f"murcia-2026-12-21-{slug}"
+        props = [found[f"{sid}-{i}"]["properties"] for i in range(3)]
+        assert [p["street"] for p in props] == [sid] * 3
+        assert ["lines" in p for p in props] == [True, False, False]
+        assert [tuple(decode(part)) for part in props[0]["lines"]] == list(ROAD)
+
+
+def test_the_road_moves_to_the_next_circle_when_merge_drops_the_first():
+    # "calle-abajo" sorts first and takes the spot of "calle-mayor"'s circle 0
+    other = street("calle-abajo", n=1, lines=None)
+    found = written(feed.merge(other + street(), DAY))
+    assert "murcia-2026-12-21-calle-mayor-0" not in found
+    kept = [found[f"murcia-2026-12-21-calle-mayor-{i}"]["properties"] for i in (1, 2)]
+    assert ["lines" in p for p in kept] == [True, False]
+    assert "lines" not in found["murcia-2026-12-21-calle-abajo-0"]["properties"]
+
+
+def test_the_road_only_adds_two_properties():
+    plain = written([replace(r, street=None, lines=None) for r in street()])
+    for fid, f in written(street()).items():
+        assert f["geometry"] == plain[fid]["geometry"]
+        props = dict(f["properties"])
+        assert props.pop("street") and (props.pop("lines", None) is not None) == fid.endswith("-0")
+        assert props == plain[fid]["properties"]
+        assert "street" not in plain[fid]["properties"]
+
+
+def test_a_dormant_street_keeps_its_road():
+    _, history = feed.remember([], street(), DAY, 26)
+    dormant, _ = feed.remember(history, [], date(2026, 12, 29), 26)
+    props = [f["properties"] for f in written(feed.merge(dormant, date(2026, 12, 29))).values()]
+    assert [p["active"] for p in props] == [False] * 3
+    assert ["lines" in p for p in props] == [True, False, False]

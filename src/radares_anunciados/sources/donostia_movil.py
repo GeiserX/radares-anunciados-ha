@@ -26,6 +26,7 @@ from .. import net
 from ..geo import cover
 from ..geocode import CARTOCIUDAD_CREDIT, Geocoder, Town, geometry_credit
 from ..model import Announced, Radar, SourceResult, WeeklyList
+from ..streets import road_lines
 from .base import Context, Source
 from .donostia import LICENCE
 
@@ -176,10 +177,12 @@ def to_radars(
             continue
         if methods is not None:
             methods[f"{street} ({PLACE})"] = method
+        street_id = f"donostia_movil-{day.isoformat()}-{_slug(street)}"
+        road = road_lines(found)
         for n, (lat, lon) in enumerate(centres):
             radars.append(
                 Radar(
-                    id=f"donostia_movil-{day.isoformat()}-{_slug(street)}-{n}",
+                    id=f"{street_id}-{n}",
                     source="donostia_movil",
                     kind="mobile_announced",
                     name=f"Radar anunciado {street} ({PLACE})",
@@ -191,6 +194,8 @@ def to_radars(
                     url=PAGE,
                     attribution=geometry_credit(ATTRIBUTION, method),
                     province=PROVINCE,
+                    street=street_id,
+                    lines=road,
                 )
             )
     return radars, skipped

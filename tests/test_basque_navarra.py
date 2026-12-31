@@ -6,6 +6,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
+from conftest import assert_streets_have_roads
 
 from radares_anunciados import feed, net, sources
 from radares_anunciados.geo import densify, distance_m
@@ -328,6 +329,9 @@ def test_mobile_streets_are_covered_and_missing_ones_skipped():
         for line in lines[street]:
             for point in densify(line, 20):
                 assert min(distance_m(point, c) for c in centres) <= 478
+    roads = assert_streets_have_roads(radars)
+    assert len(roads) == len(placed)
+    assert all(s.startswith("donostia_movil-2021-02-16-") for s in roads)
     # a line the page does not name stays out
     assert not any("Buenavista" in r.name for r in radars)
 

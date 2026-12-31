@@ -39,7 +39,7 @@ jobs:
   publish:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, Linux, X64]
-    # The roads step reads a 1.5 GB extract: about 6 minutes on a Mac mini's NVMe, up to three
+    # The roads step reads a 1.5 GB extract (and a 60 MB one, the Canary Islands): about 6 minutes on a Mac mini's NVMe, up to three
     # times that on the runner's array, plus a download of a few minutes once a week.
     timeout-minutes: 60
     steps:
@@ -86,35 +86,47 @@ jobs:
           path: ${{ runner.temp }}/radares-cache/roads
           key: roads-state-${{ github.run_id }}
           restore-keys: roads-state-
-      # Geofabrik's extract of Spain (1.5 GB, rebuilt daily), refreshed when the copy is a week
-      # old. It lives in the runner's bind-mounted _work folder, beside the workspace: the job
-      # wipes runner.temp and an image update wipes the tool cache. A failed download leaves the
-      # old copy, or none, and the roads step then republishes the last good roads.json.
-      - name: Refresh the OpenStreetMap extract
+      # Geofabrik's extract of Spain (1.5 GB, rebuilt daily), which has no Canary Islands, and
+      # theirs (60 MB, under Africa); each refreshed when the copy is a week old. They live in the
+      # runner's bind-mounted _work folder, beside the workspace: the job wipes runner.temp and an
+      # image update wipes the tool cache. A failed download leaves the old copy; with none, the
+      # roads step fails and republishes the last good roads.json.
+      - name: Refresh the OpenStreetMap extracts
         continue-on-error: true
         env:
           PBF_DIR: ${{ runner.workspace }}/../radares-pbf
         run: |
           mkdir -p "$PBF_DIR"
-          file="$PBF_DIR/spain-latest.osm.pbf"
-          if [ -f "$file" ] && [ -z "$(find "$file" -mtime +6)" ]; then
-            echo "extract of $(date -u -r "$file" +%F), under a week old: kept"
-            exit 0
-          fi
-          tmp="$file.download"
-          rm -f "$tmp"
-          since=()
-          if [ -f "$file" ]; then since=(--time-cond "$file"); fi
-          # --remote-time: the file's date is Geofabrik's Last-Modified, the day of the data
-          curl --fail --location --silent --show-error --retry 3 --remote-time "${since[@]}" \
-            --output "$tmp" https://download.geofabrik.de/europe/spain-latest.osm.pbf
-          if [ -s "$tmp" ]; then mv "$tmp" "$file"; else rm -f "$tmp"; fi
+          failed=0
+          for extract in europe/spain africa/canary-islands; do
+            file="$PBF_DIR/${extract#*/}-latest.osm.pbf"
+            if [ -f "$file" ] && [ -z "$(find "$file" -mtime +6)" ]; then
+              echo "$extract of $(date -u -r "$file" +%F), under a week old: kept"
+              continue
+            fi
+            tmp="$file.download"
+            rm -f "$tmp"
+            since=()
+            if [ -f "$file" ]; then since=(--time-cond "$file"); fi
+            # --remote-time: the file's date is Geofabrik's Last-Modified, the day of the data
+            if ! curl --fail --location --silent --show-error --retry 3 --remote-time "${since[@]}" \
+              --output "$tmp" "https://download.geofabrik.de/$extract-latest.osm.pbf"; then
+              echo "::warning::$extract not downloaded; the old copy, if any, is kept"
+              rm -f "$tmp"
+              failed=1
+              continue
+            fi
+            if [ -s "$tmp" ]; then mv "$tmp" "$file"; else rm -f "$tmp"; fi
+          done
           ls -l "$PBF_DIR"
+          exit "$failed"
       - name: Build the feed
         uses: ./.github/actions/build-feed
         with:
           cache: ${{ runner.temp }}/radares-cache
-          pbf: ${{ runner.workspace }}/../radares-pbf/spain-latest.osm.pbf
+          pbf: |
+            ${{ runner.workspace }}/../radares-pbf/spain-latest.osm.pbf
+            ${{ runner.workspace }}/../radares-pbf/canary-islands-latest.osm.pbf
       - name: Save the road geometry
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

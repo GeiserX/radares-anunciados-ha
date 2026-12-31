@@ -386,15 +386,19 @@ def test_the_publish_job_clears_the_cache_folder_before_restoring_it():
     assert all(p.startswith(folder + "/") for p in restore["with"]["path"].splitlines())
     build = steps[names.index("Build the feed")]
     assert build["with"]["cache"] == folder
-    # The OSM extract (1.5 GB) must survive between runs: never under runner.temp, which the
+    # The OSM extracts (1.5 GB) must survive between runs: never under runner.temp, which the
     # runner wipes, and never under the folder this step deletes.
     cleared = clear["run"].strip().removeprefix("rm -rf ").strip('"')
     assert cleared.startswith("${{ runner.temp }}/")
-    pbf = build["with"]["pbf"]
-    assert pbf == "${{ runner.workspace }}/../radares-pbf/spain-latest.osm.pbf"
-    assert not pbf.startswith(cleared) and "runner.temp" not in pbf
-    refresh = steps[names.index("Refresh the OpenStreetMap extract")]
-    assert names.index("Refresh the OpenStreetMap extract") < names.index("Build the feed")
+    # Spain's extract has no Canary Islands: theirs is the second.
+    pbfs = build["with"]["pbf"].splitlines()
+    assert pbfs == [
+        f"${{{{ runner.workspace }}}}/../radares-pbf/{name}-latest.osm.pbf"
+        for name in ("spain", "canary-islands")
+    ]
+    assert not any(pbf.startswith(cleared) or "runner.temp" in pbf for pbf in pbfs)
+    refresh = steps[names.index("Refresh the OpenStreetMap extracts")]
+    assert names.index("Refresh the OpenStreetMap extracts") < names.index("Build the feed")
     assert refresh["env"]["PBF_DIR"] == "${{ runner.workspace }}/../radares-pbf"
     assert refresh["continue-on-error"] is True  # a failed download never stops the feed
 

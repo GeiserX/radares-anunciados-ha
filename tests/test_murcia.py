@@ -1,10 +1,12 @@
 from datetime import date
 from pathlib import Path
 
+from conftest import assert_streets_have_roads
+
 from radares_anunciados.geo import distance_m
 from radares_anunciados.sources import murcia
 from radares_anunciados.sources.murcia import candidates, parse_article, parse_item, to_radars
-from radares_anunciados.streets import Announced, locate, street_key
+from radares_anunciados.streets import Announced, locate, road_lines, street_key
 
 FIX = Path(__file__).parent / "fixtures"
 LOS_DOLORES = (37.9769428, -1.105154)
@@ -296,3 +298,17 @@ def test_maxspeed_values():
 
     values = ("50", "50 km/h", " 30 ", "30 mph", "ES:urban", "30;50", "none", "0", None)
     assert [maxspeed_kmh(v) for v in values] == [50, 50, 30, None, None, None, None, None, None]
+
+
+def test_every_street_carries_the_road_its_circles_cover():
+    overpass = (FIX / "overpass_weeks.json").read_bytes()
+    radars = to_radars(all_weeks(), overpass, date(2026, 12, 21), 300, "u")
+    streets = assert_streets_have_roads(radars)
+    assert "murcia-2026-12-21-ronda-sur-santiago-el-mayor" in streets
+    assert len(streets) == len({r.name for r in radars}) > 20
+
+
+def test_road_lines_drops_points_and_repeated_vertices():
+    straight = [(38.0, -1.1), (38.001, -1.1), (38.001, -1.1), (38.002, -1.1)]
+    assert road_lines([straight, [(38.0, -1.2)], []]) == (((38.0, -1.1), (38.002, -1.1)),)
+    assert road_lines([[(38.0, -1.2)]]) is None and road_lines([]) is None
