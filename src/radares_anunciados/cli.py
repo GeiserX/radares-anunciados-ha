@@ -306,7 +306,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_roads.add_argument("--feed", required=True, help="feed.geojson written by `radares feed`")
     p_roads.add_argument("--status", required=True, help="status.json written with it")
-    p_roads.add_argument("--pbf", required=True, help="the OpenStreetMap extract (.osm.pbf)")
+    p_roads.add_argument(
+        "--pbf",
+        required=True,
+        action="append",
+        help="an OpenStreetMap extract (.osm.pbf); repeat it for more, such as the Canary Islands",
+    )
     p_roads.add_argument("--output", required=True, help="where to write roads.json")
     p_roads.add_argument("--audit", help="also write one CSV row per radar: signals, decision")
     p_roads.add_argument(
@@ -355,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
             build.run(
                 Path(args.feed),
                 Path(args.status),
-                Path(args.pbf),
+                [Path(p) for p in args.pbf],
                 Path(args.output),
                 audit=Path(args.audit) if args.audit else None,
                 fallback=Path(args.fallback) if args.fallback else None,

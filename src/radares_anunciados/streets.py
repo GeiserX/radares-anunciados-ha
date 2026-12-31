@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from .geo import connected, cover, densify, distance_m
 from .model import Announced, WeeklyList  # noqa: F401  (sources import them from here)
+from .roads.polyline import rounded, simplify
 
 if TYPE_CHECKING:
     from .geocode import Geocoder
@@ -37,6 +38,7 @@ CLUSTER_GAP_M = 250
 # With no district to choose by, the ways must all be one street; a wider gap is
 # allowed then, because the answer is that street or none.
 UNPLACED_GAP_M = 500
+LINE_TOLERANCE_M = 5  # how far a published street line may leave the mapped road
 OWN_M = 1000  # a street this near its district is the district's, whatever else is near
 RIVAL_RATIO = 4  # beyond it, one this many times nearer to another district is not its own
 
@@ -125,6 +127,17 @@ class Placed:
     # written another way), "osm_road" (the road its number names), "cartociudad"
     # or "nominatim" (a geocoder, ``geocode.py``); "" when not found.
     method: str = ""
+    # The road the circles cover (``road_lines``); None when not found.
+    lines: tuple[tuple[tuple[float, float], ...], ...] | None = None
+
+
+def road_lines(
+    lines: list[list[tuple[float, float]]],
+) -> tuple[tuple[tuple[float, float], ...], ...] | None:
+    """``lines`` as a radar carries them: each piece simplified and rounded to the
+    precision the feed writes. A piece of one point is no road; None if none is left."""
+    pieces = (rounded(simplify(line, LINE_TOLERANCE_M)) for line in lines)
+    return tuple(tuple(piece) for piece in pieces if len(piece) > 1) or None
 
 
 def fold(text: str) -> str:
@@ -529,8 +542,10 @@ def place(
                 method = found.method
         limit = _limit(runs) if limit_known else None
         radius = radius_m(limit) if callable(radius_m) else radius_m
-        centres = cover([line for line, _ in runs], radius)
-        result[item] = Placed(centres, limit, radius, method if centres else "")
+        lines = [line for line, _ in runs]
+        centres = cover(lines, radius)
+        method = method if centres else ""
+        result[item] = Placed(centres, limit, radius, method, road_lines(lines))
     return result
 
 

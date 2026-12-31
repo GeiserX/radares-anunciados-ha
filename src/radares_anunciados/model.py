@@ -58,6 +58,11 @@ class Radar:
     # Which way the monitored traffic runs along the km markers, as the publisher
     # says it: "positive" (km growing), "negative", "both". None: not said.
     km_direction: str | None = None
+    # One street of a periodic list: the same id on each of its circles, and the road
+    # they cover, as (lat, lon) points per piece. Neither touches a zone: they let the
+    # feed draw the road instead of the circles.
+    street: str | None = None
+    lines: tuple[tuple[tuple[float, float], ...], ...] | None = None
 
     def active_on(self, day: date) -> bool:
         if self.valid_from and day < self.valid_from:

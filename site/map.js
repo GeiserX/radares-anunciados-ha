@@ -117,7 +117,7 @@ function sourcesTable(status) {
   }
 }
 
-// roads.json: Google encoded polylines, precision 5, latitude then longitude.
+// roads.json and `lines` in the feed: Google encoded polylines, precision 5, latitude then longitude.
 function decodePolyline(text) {
   const points = [];
   let index = 0;
@@ -163,6 +163,23 @@ function followRoads(features, roads) {
     }
   }
   return drawn;
+}
+
+// An announced street's road, which one of its circles carries in `lines`. The circles are
+// still drawn; a street without `lines` shows only them.
+function streetRoads(features) {
+  const roads = [];
+  for (const f of features) {
+    const p = f.properties || {};
+    if (!Array.isArray(p.lines)) continue;
+    try {
+      const coordinates = p.lines.map((t) => decodePolyline(t).map(([lat, lon]) => [lon, lat]));
+      roads.push({ type: "Feature", geometry: { type: "MultiLineString", coordinates }, properties: p });
+    } catch (err) {
+      console.warn(`feed.geojson: the road of ${p.street} not drawn`, err);
+    }
+  }
+  return roads;
 }
 
 function roadsNote(block) {
@@ -228,6 +245,13 @@ async function main() {
   }
   const features = data.features || [];
   document.body.dataset.roads = String(followRoads(features, await roadsLoad));
+  const streets = streetRoads(features);
+  document.body.dataset.streets = String(streets.length);
+  // before the circles, so that they stay on top
+  L.geoJSON(streets, {
+    style: (f) => ({ ...style(f.properties), weight: 4 }),
+    onEachFeature: (f, lyr) => lyr.bindPopup(() => popup(f.properties, licences)),
+  }).addTo(map);
   const layer = L.geoJSON(data, {
     style: (f) => style(f.properties || {}),
     pointToLayer: (f, latlng) => L.circleMarker(latlng, style(f.properties || {})),

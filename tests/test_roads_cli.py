@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from radares_anunciados import cli
+from radares_anunciados.roads import pbf
 from radares_anunciados.roads.polyline import decode
 
 ROOT = Path(__file__).parent.parent
@@ -210,6 +211,90 @@ def test_the_feed_command_never_loads_pyosmium(tmp_path):
     assert run.returncode == 0, run.stderr
     assert "after feed: False" in run.stdout
     assert "after roads: True 0" in run.stdout  # positive control: the roads step loads it
+
+
+def write_extract(path, box, date, ways):
+    """A tiny extract: ``ways`` are (tags, [(lat, lon), ...]), ids from the date's day."""
+    import osmium
+
+    head = osmium.io.Header()
+    if box is not None:
+        west, south, east, north = box
+        head.add_box(osmium.osm.Box(west, south, east, north))
+    head.set("osmosis_replication_timestamp", f"{date}T00:00:00Z")
+    base = int(date[-2:]) * 1000
+    writer = osmium.SimpleWriter(str(path), header=head)
+    n, lines = base, []
+    for tags, points in ways:
+        refs = []
+        for lat, lon in points:
+            n += 1
+            refs.append(n)
+            writer.add_node(osmium.osm.mutable.Node(id=n, location=(lon, lat)))
+        lines.append((tags, refs))
+    for i, (tags, refs) in enumerate(lines, base):
+        writer.add_way(osmium.osm.mutable.Way(id=i, nodes=refs, tags=tags))
+    writer.close()
+
+
+ISLAND_BOX = (-17.0, 28.0, -16.0, 29.0)
+
+
+def test_two_extracts_become_one_network(tmp_path):
+    island = tmp_path / "island.osm.pbf"
+    road = {"highway": "primary", "ref": "TF-5", "old_ref": "C-820; TF-820"}
+    write_extract(island, ISLAND_BOX, "2026-10-18", [(road, [(28.4, -16.5), (28.5, -16.5)])])
+    alone, both = pbf.load(CLIP), pbf.load([CLIP, island])
+    assert len(both) == len(alone) + 1 and both.milestones == alone.milestones
+    assert both.bboxes == [*alone.bboxes, ISLAND_BOX]
+    assert both.osm_date == "2026-10-18" < alone.osm_date  # the older of the two
+    (way,) = both.ways_of_ref("TF-5")
+    assert both.old_refs[way] == {"C-820", "TF-820"}
+    assert both.ways_of_old_ref("TF-820") == [way] and both.ways_of_ref("TF-820") == []
+
+
+def test_a_way_with_only_a_former_number_is_kept_far_from_every_feature(tmp_path):
+    island = tmp_path / "island.osm.pbf"
+    line = [(28.4, -16.5), (28.5, -16.5)]
+    ways = [({"highway": "primary", "old_ref": "TF-5"}, line), ({"highway": "primary"}, line)]
+    write_extract(island, ISLAND_BOX, "2026-10-18", ways)
+    net = pbf.load(island, set())
+    assert len(net) == 1 and net.old_refs[0] == {"TF-5"}
+
+
+def test_an_extract_that_does_not_say_its_extent_leaves_it_unknown(tmp_path):
+    island = tmp_path / "island.osm.pbf"
+    road = {"highway": "primary", "ref": "TF-5"}
+    write_extract(island, None, "2026-10-18", [(road, [(28.4, -16.5), (28.5, -16.5)])])
+    assert pbf.load([CLIP, island]).bboxes == []
+
+
+def test_the_roads_step_takes_several_extracts(site, tmp_path, no_network):
+    """A radar on the island is followed from the second ``--pbf``, and the sea between
+    the two boxes counts in neither."""
+    island = tmp_path / "island.osm.pbf"
+    road = {"highway": "primary", "ref": "TF-5"}
+    write_extract(island, ISLAND_BOX, "2026-10-18", [(road, [(28.4, -16.5), (28.5, -16.5)])])
+    feed = json.loads((site / "feed.geojson").read_text("utf-8"))
+    for fid, lat, lon in (("island", 28.45, -16.5), ("sea", 33.0, -9.0)):
+        geometry = {"type": "Point", "coordinates": [lon, lat]}
+        props = {"kind": "fixed", "source": "dgt", "attribution": "DGT"}
+        feature = {"type": "Feature", "id": fid, "geometry": geometry, "properties": props}
+        feed["features"].append(feature)
+    (site / "feed.geojson").write_text(json.dumps(feed), "utf-8")
+    assert roads(site) == 0
+    one = json.loads((site / "status.json").read_text("utf-8"))["roads"]
+    assert "island" not in json.loads((site / "roads.json").read_text("utf-8"))["features"]
+
+    (site / "feed.geojson").write_text(json.dumps(feed), "utf-8")
+    assert roads(site, "--pbf", str(island)) == 0
+    two = json.loads((site / "status.json").read_text("utf-8"))["roads"]
+    doc = json.loads((site / "roads.json").read_text("utf-8"))
+    assert doc["version"] == 1
+    assert len(doc["features"]["island"]["approaches"]) == 2 and "sea" not in doc["features"]
+    assert two["bbox"] == one["bbox"] == [-1.5, 37.75, -0.9, 38.2]
+    assert two["bboxes"] == [one["bbox"], list(ISLAND_BOX)]
+    assert two["points_in_bbox"] == one["points_in_bbox"] + 1
 
 
 def test_the_clip_is_small_and_says_its_box():

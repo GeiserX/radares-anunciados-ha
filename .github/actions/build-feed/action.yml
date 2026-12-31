@@ -11,7 +11,8 @@ inputs:
     required: true
   pbf:
     description: >-
-      An OpenStreetMap extract (.osm.pbf) for `radares roads`; empty skips the roads step.
+      OpenStreetMap extracts (.osm.pbf) for `radares roads`, one path per line; empty skips
+      the roads step.
       A failed roads step never fails the build: the last good roads.json from the cache's
       roads/ folder is published and status.json says stale.
     required: false
@@ -66,8 +67,12 @@ runs:
         PBF: ${{ inputs.pbf }}
         RADARES_CACHE: ${{ inputs.cache }}
       run: |
+        pbfs=()
+        while IFS= read -r path; do
+          if [ -n "$path" ]; then pbfs+=(--pbf "$path"); fi
+        done <<< "$PBF"
         if ! uv run --no-sync radares roads --feed _site/feed.geojson --status _site/status.json \
-            --pbf "$PBF" --output _site/roads.json --fallback "$RADARES_CACHE/roads"; then
+            "${pbfs[@]}" --output _site/roads.json --fallback "$RADARES_CACHE/roads"; then
           echo "::warning::the roads step failed: roads.json is the last good one, if any, and status.json says stale"
         fi
     # Python, not jq: the self-hosted runner's image has no jq.

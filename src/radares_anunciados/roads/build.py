@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import csv
 import gzip
+import heapq
 import json
 import logging
 import math
+import re
 import shutil
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,7 +32,7 @@ from .direction import (
 from .graph import APPROACH_M, Directed, length_m, point_at, project, segment_bearing, sides
 from .pbf import Network, Point, base_class
 from .polyline import PRECISION, encode, rounded, simplify
-from .snap import RESNAP_M, SNAP_M, Snap, snap, toward
+from .snap import RESNAP_M, SNAP_M, Snap, nearest_on, snap, toward
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +44,9 @@ APPROACH_TOLERANCE_M = 5
 LINE_TOLERANCE_M = 10
 CHORD_MIN_M = 100  # a stretch shorter than this is two points, not a road
 RATIO_LOW, RATIO_HIGH = 0.85, 1.15  # road length / published km range
+GAP_COST = 3  # a metre of another road counts as this many of the stretch's own
+GAP_LOW, GAP_HIGH = 0.95, 1.05  # as RATIO_*, for a line that leaves the stretch's own road
+GAP_OWN_SHARE = 0.5  # and at least this much of it is the stretch's own road
 REFLESS_FACTOR, REFLESS_EXTRA_M = 1.6, 500  # a stretch without km: road <= 1.6 x chord + 500 m
 REF_MARGIN_M = 5000  # the box searched for the ways of a stretch's road
 REFLESS_MARGIN_M = 2000  # the box searched for the ways of a stretch with no road number
@@ -70,6 +76,23 @@ def _refs(text) -> frozenset[str]:
     if not isinstance(text, str):
         return frozenset()
     return frozenset(r.strip().upper() for r in text.split(";") if r.strip())
+
+
+_ROMAN = {"I": "1", "II": "2", "III": "3", "IV": "4", "V": "5", "VI": "6"}
+_ARABIC = {v: k for k, v in _ROMAN.items()}
+_RADIAL = re.compile(r"N-(VI|IV|V|III|II|I|[1-6])([A-HJ-UWYZ]?)")
+
+
+def _with_aliases(refs: frozenset[str]) -> frozenset[str]:
+    """``refs`` and the other spelling of each of the six radial roads: "N-VI" is
+    "N-6", "N-IIA" is "N-2A"."""
+    out = set(refs)
+    for ref in refs:
+        found = _RADIAL.fullmatch(ref)
+        if found:
+            number, suffix = found.groups()
+            out.add(f"N-{_ROMAN.get(number) or _ARABIC[number]}{suffix}")
+    return frozenset(out)
 
 
 def _num(value) -> float | None:
@@ -192,6 +215,16 @@ def _gate(net: Network, line: list[Point], refs: frozenset[str], at_start: bool)
     # The way that runs into the stretch here, in line with it; at a junction the
     # nearest way can be a crossing road.
     found = toward(net, end, inward, refs, SNAP_M)
+    if found is None and refs:  # the road under its former number or other spelling
+        own = _with_aliases(refs)
+        found = toward(
+            net,
+            end,
+            inward,
+            frozenset(),
+            SNAP_M,
+            accept=lambda w: bool((net.refs[w] | net.old_refs[w]) & own),
+        )
     if found is None:
         at = snap(net, end, refs)
         found = _direction_for(net, at, end, inward, refs) if at is not None else None
@@ -205,7 +238,11 @@ def _gate(net: Network, line: list[Point], refs: frozenset[str], at_start: bool)
 
 def _route(net: Network, start: Point, end: Point, refs: frozenset[str], km: float | None):
     """The road between a stretch's two ends, or None when it is not found or does
-    not fit what the publisher says (the sidecar band, stricter than the feed's)."""
+    not fit what the publisher says (the sidecar band, stricter than the feed's).
+
+    Each step runs only when the one before found no line that fits: the ways of the
+    road's number; also those that had it before (``old_ref``); also those of its
+    other spelling (N-VI, N-6); then ``_gap_fill``."""
     chord = distance_m(start, end)
     south, north = min(start[0], end[0]), max(start[0], end[0])
     west, east = min(start[1], end[1]), max(start[1], end[1])
@@ -224,25 +261,110 @@ def _route(net: Network, start: Point, end: Point, refs: frozenset[str], km: flo
         if len(classes) != 1:
             return None
         cls = classes.pop()
-    if refs:
-        ways = net.ref_ways_in_box(refs, *box(REF_MARGIN_M))
-    else:
-        ways = net.ways_in_box(*box(REFLESS_MARGIN_M))
-    if cls is not None:
-        ways = [w for w in ways if base_class(net.highway[w]) == cls]
-    if not ways:
-        return None
-    graph = [list(zip(net.way_nodes(w), net.way_points(w), strict=True)) for w in ways]
-    line = route(graph, start, end)
-    if line is None:
-        return None
-    line = trim_ends(line)
-    road = length_m(line)
-    if km is not None:
-        if km <= 0 or not RATIO_LOW <= road / (km * 1000) <= RATIO_HIGH:
+
+    def along(ways: list[int]) -> list[Point] | None:
+        if cls is not None:
+            ways = [w for w in ways if base_class(net.highway[w]) == cls]
+        if not ways:
             return None
-    elif road > REFLESS_FACTOR * chord + REFLESS_EXTRA_M:
+        graph = [list(zip(net.way_nodes(w), net.way_points(w), strict=True)) for w in ways]
+        line = route(graph, start, end)
+        if line is None:
+            return None
+        line = trim_ends(line)
+        road = length_m(line)
+        if km is not None:
+            if km <= 0 or not RATIO_LOW <= road / (km * 1000) <= RATIO_HIGH:
+                return None
+        elif road > REFLESS_FACTOR * chord + REFLESS_EXTRA_M:
+            return None
+        return line
+
+    if not refs:
+        return along(net.ways_in_box(*box(REFLESS_MARGIN_M)))
+    every = _with_aliases(refs)
+    tried: list[int] = []
+    for names, old in ((refs, False), (refs, True), (every, True)):
+        ways = net.ref_ways_in_box(names, *box(REF_MARGIN_M), old=old)
+        if ways == tried:
+            continue
+        line = along(ways)
+        if line is not None:
+            return line
+        tried = ways
+    if km is None or not tried:
         return None
+    return _gap_fill(net, start, end, tried, net.ways_in_box(*box(REFLESS_MARGIN_M)), km)
+
+
+def _gap_fill(
+    net: Network, start: Point, end: Point, own: list[int], others: list[int], km: float
+) -> list[Point] | None:
+    """The road between a stretch's two ends where its own ways (``own``) do not reach:
+    a town, a variant or a junction took the number away for a while. Real roads
+    only, shared node to shared node, any other one at ``GAP_COST`` times its length.
+
+    Such a line can be a detour that only looks right, so it must fit the published
+    km more closely than one on the road's own ways, and at least half of it must be
+    those ways."""
+    longest = GAP_HIGH * km * 1000
+    if km <= 0 or distance_m(start, end) > longest:
+        return None
+    mine = set(own)
+    where: dict[int, Point] = {}
+    edges: dict[int, list[tuple[float, int, bool]]] = {}  # metres, node, on the own road
+    for w in mine.union(others):
+        ids, pts = net.way_nodes(w), net.way_points(w)
+        where.update(zip(ids, pts, strict=True))
+        for k in range(len(ids) - 1):
+            metres = distance_m(pts[k], pts[k + 1])
+            edges.setdefault(ids[k], []).append((metres, ids[k + 1], w in mine))
+            edges.setdefault(ids[k + 1], []).append((metres, ids[k], w in mine))
+    first, last = -1, -2  # the published ends, joined to both nodes of their segment
+    snaps: dict[int, Snap] = {}
+    for node, p in ((first, start), (last, end)):
+        near = net.ways_near(p, SNAP_M)
+        at = nearest_on(net, p, mine.intersection(near), SNAP_M) or nearest_on(net, p, near, SNAP_M)
+        if at is None:
+            return None
+        snaps[node] = at
+        where[node] = p
+        ids, pts = net.way_nodes(at.way), net.way_points(at.way)
+        for k in (at.seg, at.seg + 1):
+            metres = distance_m(p, pts[k])
+            edges.setdefault(node, []).append((metres, ids[k], at.way in mine))
+            edges.setdefault(ids[k], []).append((metres, node, at.way in mine))
+    if (snaps[first].way, snaps[first].seg) == (snaps[last].way, snaps[last].seg):
+        metres = distance_m(start, end)
+        is_own = snaps[first].way in mine
+        edges.setdefault(first, []).append((metres, last, is_own))
+        edges.setdefault(last, []).append((metres, first, is_own))
+    # No line that passes costs more: its other roads are at most the share not its own.
+    limit = longest * (GAP_OWN_SHARE + GAP_COST * (1 - GAP_OWN_SHARE))
+    cost, back = {first: 0.0}, {}
+    queue = [(0.0, first)]
+    while queue:
+        so_far, node = heapq.heappop(queue)
+        if node == last:
+            break
+        if so_far > cost[node]:
+            continue
+        for metres, nxt, is_own in edges[node]:
+            total = so_far + metres * (1 if is_own else GAP_COST)
+            if total <= limit and total < cost.get(nxt, math.inf):
+                cost[nxt], back[nxt] = total, (node, metres, is_own)
+                heapq.heappush(queue, (total, nxt))
+    if last not in back:
+        return None
+    line, road, on_own, node = [end], 0.0, 0.0, last
+    while node != first:
+        node, metres, is_own = back[node]
+        line.append(where[node])
+        road += metres
+        on_own += metres * is_own
+    if not GAP_LOW <= road / (km * 1000) <= GAP_HIGH or on_own < GAP_OWN_SHARE * road:
+        return None
+    line.reverse()
     return line
 
 
@@ -471,7 +593,8 @@ def compute(feed: dict, net: Network, osm_date: str | None, now: float) -> Resul
         "status": "ok",
         "generated": datetime.fromtimestamp(now, UTC).isoformat(timespec="seconds"),
         "osm_date": osm_date,
-        "bbox": list(net.bbox) if net.bbox else None,
+        "bbox": list(net.bboxes[0]) if net.bboxes else None,  # the first extract's, as before
+        "bboxes": [list(box) for box in net.bboxes],
         **counts,
         "bytes": raw,
         "error": "",
@@ -537,7 +660,7 @@ def write_audit(path: Path, rows: list[PointRow]) -> None:
 def run(
     feed_path: Path,
     status_path: Path,
-    pbf_path: Path,
+    pbf_paths: Path | Sequence[Path],
     output: Path,
     audit: Path | None = None,
     fallback: Path | None = None,
@@ -553,7 +676,7 @@ def run(
     try:
         feed = json.loads(feed_path.read_text("utf-8"))
         if net is None:
-            net = pbf.load(pbf_path, keep_cells(feed.get("features") or []))
+            net = pbf.load(pbf_paths, keep_cells(feed.get("features") or []))
         try:
             result = compute(feed, net, net.osm_date, now)
         except RoadsError as exc:

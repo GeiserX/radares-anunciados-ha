@@ -250,3 +250,19 @@ def test_nudge_with_no_zone_of_ours_does_nothing():
     client._ws = fake
     assert asyncio.run(client.nudge()) is None
     assert [m["type"] for m in fake.sent] == ["zone/list"]
+
+
+def test_a_streets_road_changes_no_zone():
+    road = (((37.97, -1.1), (37.99, -1.1)),)
+    plain = [street(lat=37.97 + i / 100) for i in range(3)] + [radar()]
+    drawn = [replace(r, street="murcia-2026-09-28-calle-mayor", lines=road) for r in plain]
+    assert ha.select(ha.zoned(drawn), 2, None)[1] == ha.select(ha.zoned(plain), 2, None)[1]
+    created = ha.plan([], plain)
+    assert ha.plan([], drawn) == created and len(created.create) == 4
+    # and zones already made from circles without a road stay as they are
+    zones = [
+        zone(f"z{i}", s.name, s.latitude, s.longitude, s.radius)
+        for i, s in enumerate(created.create)
+    ]
+    todo = ha.plan(zones, drawn)
+    assert todo.keep == 4 and not todo.changed

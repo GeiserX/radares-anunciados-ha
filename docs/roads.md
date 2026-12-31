@@ -12,8 +12,8 @@ on the opposite carriageway, and misses a stretch whose road bends away from the
   of the traffic it watches.
 
 The feed also gains a travel bearing on the radars whose direction the publisher's data and the map
-agree on. Everything is built once, when the published feed is built, from the OpenStreetMap extract
-of Spain. Nothing here runs inside a Home Assistant container.
+agree on. Everything is built once, when the published feed is built, from the OpenStreetMap extracts
+of Spain and the Canary Islands. Nothing here runs inside a Home Assistant container.
 
 URL: https://geiserx.github.io/radares-anunciados-ha/roads.json, listed in `status.json`. The feed's own
 properties are in [feed.md](feed.md).
@@ -64,12 +64,26 @@ node, so it never starts by driving backwards. It drops a node only when the nod
 straight run from the end to the next node (within 10 m, or the end's own distance from the road up to
 40 m): at a hairpin the end lies past the bend's node too, and the bend must stay.
 
+When those ways give no line that fits, three more searches run, each only if the one before failed:
+
+1. the ways that had the road's number before are added (`old_ref`: part of the N-301a in Murcia has
+   only that);
+2. so are the ways under the other spelling of the six radial roads (`N-VI` and `N-6`, `N-IIa` and
+   `N-2a`), in `ref` or `old_ref`;
+3. where the number stops for a while, in a town or at a variant, the gap is filled over any drivable
+   road at three times the cost, along real roads only and with both ends within 40 m of a road.
+
+`old_ref` and the other spelling are used only for stretch lines and their gates. Radars and km anchors
+read `ref` alone.
+
 A line is published only when it fits what the publisher says:
 
 - with `km_from` and `km_to`: the road is 0.85 to 1.15 times the km range. On the live feed the ratio
   of the lines kept has a median of 1.00, p10 0.97 and p90 1.01. The feed's own check
   (`dgt_invive.plausible`, 0.5 times the range less 1 km to 1.5 times plus 2 km) is far wider. It lets
   a 0.12 and a 1.39 through, and a phone that measures distance along a wrong line warns wrong.
+- a filled gap (search 3) must be 0.95 to 1.05 times the km range, and at least half of the line must be
+  on the road's own ways. Without km nothing is filled.
 - without km (OpenStreetMap sections): both ends snap to ways of the same highway class (a `_link`
   counts as its road), the path uses only that class, and it is no longer than 1.6 times the straight
   line plus 500 m.
@@ -166,8 +180,9 @@ the extract of 2026-10-20:
 - fewer than 60 % of the stretches with a road number were followed;
 - fewer than 70 % of the radars got at least one approach.
 
-The ratios count only features inside the extract's header box (`bbox` in `status.json`), so a clip of
-one province reports its own coverage rather than a few percent of Spain. On a failure the feed is left
+The ratios count only features inside the header box of one of the extracts (`bboxes` in `status.json`),
+so a clip of one province reports its own coverage rather than a few percent of Spain. The boxes are never
+joined: one box around Spain and the Canary Islands would hold Morocco and the sea. On a failure the feed is left
 as `radares feed` wrote it, the previous roads.json is put back from the cache, and `status.json` says
 `stale` with the error.
 
@@ -176,26 +191,28 @@ as `radares feed` wrote it, the previous roads.json is put back from the cache, 
 ```json
 "roads": {"file": "roads.json", "status": "ok", "generated": "2026-10-23T12:00:00+00:00",
           "osm_date": "2026-10-20", "bbox": [-9.779014, 35.154153, 5.098525, 44.14855],
+          "bboxes": [[-9.779014, 35.154153, 5.098525, 44.14855], [-18.92352, 26.361175, -12.478753, 30.256481]],
           "stretches_in_bbox": 1520, "stretches_followed": 1313, "stretches_with_gates": 1269,
           "points_in_bbox": 2309, "points_with_approaches": 2233, "points_with_bearing": 1429,
           "points_high_confidence": 227, "bytes": 810310, "error": ""}
 ```
 
 `status` is `ok` or `stale` (this run failed; the last good file is published, or none on a first run).
-The block is absent when the step never ran. `osm_date` is the extract's replication timestamp, or the
-file's date when the header has none. Geofabrik's Spain extract has no Canary Islands, Ceuta or Melilla,
-so radars there get no entry.
+The block is absent when the step never ran. `osm_date` is the oldest extract's replication timestamp, or
+the file's date when the header has none. `bboxes` has one box per extract (min lon, min lat, max lon,
+max lat); `bbox` is the first of them. Neither extract has Ceuta or Melilla, so radars there get no entry.
 
 ## How it runs
 
 The `publish` job of `feed.yml` runs on the self-hosted runner:
 
-1. **Refresh the OpenStreetMap extract.** `spain-latest.osm.pbf` from Geofabrik (1.5 GB, rebuilt daily)
-   lives at `${{ runner.workspace }}/../radares-pbf/`, which is `_work/radares-pbf` in the runner's
+1. **Refresh the OpenStreetMap extracts.** `spain-latest.osm.pbf` (1.5 GB) and
+   `canary-islands-latest.osm.pbf` (60 MB) from Geofabrik, rebuilt daily, live at
+   `${{ runner.workspace }}/../radares-pbf/`, which is `_work/radares-pbf` in the runner's
    bind-mounted `_work` folder. The runner wipes `runner.temp` at the start of every job and an image
-   update wipes its tool cache, so neither can hold it. The copy is refreshed when it is a week old,
+   update wipes its tool cache, so neither can hold them. Each copy is refreshed when it is a week old,
    with `curl --time-cond` and `--remote-time`. A failed download keeps the old copy and never fails
-   the job.
+   the job. `radares roads` takes one `--pbf` per extract and fails if one is missing.
 2. **Build the feed**, then `radares roads` in the same composite action (`.github/actions/build-feed`).
    pyosmium is in the `roads` dependency group, which only that action installs (`uv sync --no-dev
    --group roads`). The Docker image runs `uv sync --no-dev` and never gets it, and `radares feed` never
@@ -219,11 +236,13 @@ On a Mac mini, never on a laptop with little memory. The extract goes on the ext
 scratch=/Volumes/Data/scratch/radares-roads-$(date +%s)
 mkdir -p "$scratch" && cd "$scratch"
 curl -fL --remote-time -o spain-latest.osm.pbf https://download.geofabrik.de/europe/spain-latest.osm.pbf
+curl -fL --remote-time -o canary-islands-latest.osm.pbf https://download.geofabrik.de/africa/canary-islands-latest.osm.pbf
 curl -fL -o feed.geojson https://geiserx.github.io/radares-anunciados-ha/feed.geojson
 echo '{}' > status.json
 cd ~/radares-anunciados-ha && uv sync --locked --group roads
 /usr/bin/time -l uv run radares roads --feed "$scratch/feed.geojson" --status "$scratch/status.json" \
-  --pbf "$scratch/spain-latest.osm.pbf" --output "$scratch/roads.json" --audit "$scratch/audit.csv"
+  --pbf "$scratch/spain-latest.osm.pbf" --pbf "$scratch/canary-islands-latest.osm.pbf" \
+  --output "$scratch/roads.json" --audit "$scratch/audit.csv"
 ```
 
 `--audit` writes one row per radar: the snap distance, each signal with its anchor and walked

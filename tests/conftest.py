@@ -1,6 +1,7 @@
 import pytest
 
 from radares_anunciados import osm_limits
+from radares_anunciados.geo import densify, distance_m
 
 
 @pytest.fixture(autouse=True)
@@ -29,3 +30,21 @@ def no_geocoder_requests(monkeypatch, tmp_path):
     # the answers go to the test's own cache folder, never ~/.cache; a test that
     # sets RADARES_CACHE itself moves them there, through the real Geocoder._path
     monkeypatch.setenv("RADARES_CACHE", str(tmp_path / "cache"))
+
+
+def assert_streets_have_roads(radars):
+    """Every circle carries its street's id and road, and lies on that road."""
+    by_street = {}
+    for r in radars:
+        assert r.id.rpartition("-")[0] == r.street and r.lines
+        by_street.setdefault(r.street, []).append(r)
+    for circles in by_street.values():
+        assert len({(r.name, r.lines) for r in circles}) == 1
+        dense = [p for part in circles[0].lines for p in densify(list(part), 10)]
+        assert all(len(part) > 1 for part in circles[0].lines)
+        for r in circles:
+            assert min(distance_m((r.lat, r.lon), p) for p in dense) <= 12  # 5 m, a 10 m step
+        # and the road is only what the circles cover, not the whole street
+        for p in dense:
+            assert min(distance_m(p, (r.lat, r.lon)) for r in circles) <= r.radius_m + 20
+    return by_street

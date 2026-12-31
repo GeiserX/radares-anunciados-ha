@@ -10,6 +10,7 @@ from datetime import date, timedelta
 
 from .geo import distance_m
 from .model import REPORTED, Radar, Stretch
+from .roads.polyline import encode
 from .sources import REGISTRY
 
 log = logging.getLogger(__name__)
@@ -186,7 +187,20 @@ def _optional(r: Radar) -> dict:
     return {k: v for k, v in found.items() if v is not None}
 
 
+def _street(r: Radar, drawn: set[str]) -> dict:
+    """The street a circle belongs to, and its road on the first circle written:
+    ``merge`` can drop any circle, so the road is not tied to circle 0. ``drawn``
+    holds the streets whose road is already in the feed."""
+    if r.street is None:
+        return {}
+    if not r.lines or r.street in drawn:
+        return {"street": r.street}
+    drawn.add(r.street)
+    return {"street": r.street, "lines": [encode(list(part)) for part in r.lines]}
+
+
 def to_geojson(radars: list[Radar], stretches: list[Stretch] | None = None) -> str:
+    drawn: set[str] = set()
     features = [
         {
             "type": "Feature",
@@ -205,7 +219,8 @@ def to_geojson(radars: list[Radar], stretches: list[Stretch] | None = None) -> s
                 },
                 r,
             )
-            | _optional(r),
+            | _optional(r)
+            | _street(r, drawn),
         }
         for r in radars
     ]
